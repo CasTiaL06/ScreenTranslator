@@ -1,0 +1,5 @@
+# Not needed for normal use. Install only what you want.
+pytesseract>=0.3.10      # + the Tesseract program, for more OCR languages
+rapidocr>=3              # RapidOCR v3: extra OCR languages (downloads models on first use; untested here)
+argostranslate>=1.9      # local offline translation (language packs are installed by you)
+keyring>=24              # secure secret storage on non-Windows development machines
