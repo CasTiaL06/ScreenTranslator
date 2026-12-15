@@ -44,7 +44,7 @@ procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var rc: Integer;
 begin
   if CurUninstallStep = usUninstall then
-    if MsgBox('Also remove your saved settings and the stored API key?', mbConfirmation, MB_YESNO or MB_DEFAULT2) = IDYES then
+    if MsgBox('Also remove your saved settings and the stored API key?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
     begin
       DelTree(ExpandConstant('{%USERPROFILE}\.screen_translator'), True, True, True);
       Exec('cmdkey.exe', '/delete:ScreenTranslator/gemini_api_key', '', SW_HIDE, ewWaitUntilTerminated, rc);
