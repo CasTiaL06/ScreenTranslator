@@ -3,6 +3,7 @@ import inspect
 import pathlib
 import random
 import re
+import sys
 import unittest
 
 import metrics
@@ -455,9 +456,24 @@ class WindowLogicTests(unittest.TestCase):
         self.assertFalse(winutil.rect_covers_monitor((-1900, 30, -100, 900), mon))
         self.assertTrue(winutil.rect_covers_monitor((0, 0, 1280, 960), (0, 0, 1280, 960)))   # 4:3 mode on its own monitor
 
-    def test_windows_only_helpers_are_safe_elsewhere(self):
-        self.assertFalse(winutil.is_fullscreen_window(123))
-        self.assertEqual(winutil.window_state(123), "ok")
+    # 123 is odd: window handles are always even, so it can never be a valid HWND on any Windows version.
+    INVALID_HWND = 123
+
+    @unittest.skipIf(sys.platform == "win32", "Linux/macOS fallback: the Win32 API does not exist here")
+    def test_windows_only_helpers_fall_back_safely_on_other_platforms(self):
+        self.assertFalse(winutil.is_fullscreen_window(self.INVALID_HWND))
+        self.assertEqual(winutil.window_state(self.INVALID_HWND), "ok")      # cannot be determined -> assume fine
+        self.assertEqual(winutil.get_window_pid(self.INVALID_HWND), 0)
+        self.assertFalse(winutil.is_own_window(self.INVALID_HWND))
+        self.assertFalse(winutil.is_own_window(0))
+
+    @unittest.skipUnless(sys.platform == "win32", "real Win32 behaviour: only meaningful on Windows")
+    def test_windows_helpers_report_an_invalid_handle_as_gone(self):
+        self.assertEqual(winutil.window_state(self.INVALID_HWND), "gone")    # IsWindow() is false for a bogus HWND
+        self.assertEqual(winutil.window_state(0), "ok")                      # 0 = "no source window": watcher stays passive
+        self.assertFalse(winutil.is_fullscreen_window(self.INVALID_HWND))
+        self.assertEqual(winutil.get_window_pid(self.INVALID_HWND), 0)
+        self.assertFalse(winutil.is_own_window(self.INVALID_HWND))
         self.assertFalse(winutil.is_own_window(0))
 
     def test_memory_query_uses_explicit_prototypes_and_works_on_this_os(self):
