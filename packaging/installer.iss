@@ -1,6 +1,6 @@
 ; Inno Setup 6 script.  Compile with:  ISCC.exe /DAppVersion=0.2.0 packaging\installer.iss
 #ifndef AppVersion
-  #define AppVersion "0.2.0"
+  #define AppVersion "0.2.1"
 #endif
 [Setup]
 AppId={{6B0F7C2E-5C71-4E43-9B27-3F1D0E9A51C4}
@@ -14,7 +14,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=ScreenTranslator-Setup-v{#AppVersion}-win-x64
+OutputBaseFilename=ScreenTranslator-v{#AppVersion}-win-x64-Setup
 SetupIconFile=..\assets\app.ico
 UninstallDisplayIcon={app}\ScreenTranslator.exe
 Compression=lzma2

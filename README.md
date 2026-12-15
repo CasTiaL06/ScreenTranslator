@@ -1,12 +1,12 @@
-# Screen Translator v0.2.0
+# Screen Translator v0.2.1
 
 Windows için arka planda çalışan ekran çeviri aracı: **kısayol → ekran yakalama → yerel OCR → çeviri → şeffaf katman**.
 Arayüz dili İngilizcedir. Oyunlarda (Borderless Windowed), masaüstü uygulamalarında ve web sitelerinde kullanılır.
 
-> **Durum:** Kaynak kod ve 154 otomatik test hazır. Windows'ta çalıştırma, gerçek Qt arayüzü ve Setup/Portable paketleri bu geliştirme ortamında **üretilemedi/test edilemedi** (bkz. `FAZ_01_REPORT.md`). İlk adım olarak aşağıdaki build'i Windows'ta çalıştırın.
+> **Durum (v0.2.1):** Kaynak kod ve 210 otomatik test hazır. Windows'ta çalıştırma, gerçek Qt arayüzü, gerçek API ve Setup/Portable paketleri bu geliştirme ortamında **üretilemedi/test edilemedi**. Hata ayrıntıları ve kanıt düzeyleri: `BUGFIX_REPORT.md`; değişenler: `CHANGELOG.md`; test listesi: `MANUAL_TEST_CHECKLIST.md`.
 
 ## Kullanım (paketlenmiş sürüm)
-1. `ScreenTranslator-Setup-v0.2.0-win-x64.exe` ile kurun **veya** `ScreenTranslator-Portable-v0.2.0-win-x64.zip` dosyasını açıp `ScreenTranslator.exe` çalıştırın. Python gerekmez.
+1. GitHub → **Releases → v0.2.1 → Assets** bölümünden `ScreenTranslator-v0.2.1-win-x64-Setup.exe` ile kurun **veya** `ScreenTranslator-v0.2.1-win-x64-Portable.zip` dosyasını açıp `ScreenTranslator.exe` çalıştırın. Python gerekmez. Doğrulama için `SHA256SUMS.txt`.
 2. İlk açılışta **Translation** sayfasından Gemini API anahtarınızı girin (aistudio.google.com/apikey) → **Test API Connection**. Anahtar istemiyorsanız Engine = *Google Translate (unofficial)*.
 3. Kısayollar (Shortcuts sayfasından değişir):
 
@@ -23,8 +23,9 @@ Kutuya tıklamak çeviriyi panoya kopyalar. Pencereyi kapatmak uygulamayı tepsi
 # Python 3.12 x64 gerekir (3.13/3.14 desteklenen sürüm değildir)
 powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
 ```
-Betik: venv → bağımlılıklar → testler → PyInstaller (one-folder) → paketlenmiş exe `--self-test` → Portable zip → Inno Setup varsa Setup exe → `dist\SHA256SUMS.txt`.
-CI için `.github/workflows/build-windows.yml` (elle veya `v*` etiketiyle).
+Betik: venv → bağımlılıklar → testler → PyInstaller (one-folder) → paketlenmiş exe `--self-test` → Portable zip → Inno Setup → `dist\SHA256SUMS.txt`. `-RequireInstaller` ile Setup üretilemezse **hata verir** (CI her zaman bunu kullanır); `-TestInstaller` Setup'ı sessizce kurup self-test'i çalıştırır ve kaldırır.
+
+**Sürüm yayınlama:** `version.py` içindeki sürümü güncelleyin, sonra `git tag v0.2.1 && git push origin v0.2.1`. `.github/workflows/build-windows.yml` etiketle çalışır; etiket sürümle uyuşmazsa veya Setup/Portable/SHA256SUMS üretilemezse **başarısız olur**, başarılıysa üçünü otomatik olarak Release'e ekler. (Workflow henüz hiç çalıştırılmadı.) Elle denemek için Actions → *build-windows* → *Run workflow* (yalnızca artifact yükler).
 
 ## Kaynaktan çalıştırma
 ```powershell
@@ -37,7 +38,10 @@ Testler: `python -m unittest discover -s tests -t .` · Statik kontrol: `python 
 
 ## Önemli davranışlar
 - **OCR yerel çalışır**; ekran görüntüsü hiçbir yere gönderilmez ve diske yazılmaz. Sağlayıcıya yalnızca tanınan metin gider.
-- Hedef dilde olan metinler ve sayı/sürüm/yol/marka gibi çevrilmeyecek metinler yerelde elenir.
+- Hedef dilde olan metinler ve sayı/sürüm/yol/bilinen kısaltma gibi çevrilmeyecek metinler yerelde elenir; kısa yabancı başlıklar (ör. *Display Settings*, *PLAY*) elenmez.
+- Sağlayıcı sonucu denetlenir: aynen bırakılmış, kısalmış veya yarı çevrilmiş bloklar için bir kez zorunlu yeniden deneme yapılır; hâlâ sorunluysa **"Partial result…"** bildirimi gösterilir.
+- Overlay, çeviri yapılan pencereye bağlıdır: başka uygulamaya geçince, pencere küçülünce/kapanınca veya ekran yapılandırması değişince kapanır. `Ctrl+Shift+F11` her zaman çalışır.
+- Tam ekran oyunlarda seçim/overlay pencereleri odak almaz (oyunun masaüstüne düşmesini önlemek için); bu durumda Esc yerine sağ tık / `Ctrl+Shift+F11` kullanın.
 - **Automatic** mod ve **yedek motor** yalnızca sizin işaretlediğiniz sağlayıcıları kullanır; başka sağlayıcıya sessizce geçilmez.
 - Geçici hatalarda en fazla 2 ek deneme (üstel geri çekilme); kalıcı hatalar (anahtar, model yok, kota) tekrarlanmaz.
 - API anahtarı Windows Credential Manager'dadır; `config.json`'a yazılmaz. v0.1'den kalan düz metin anahtar doğrulanarak taşınır.
@@ -48,7 +52,7 @@ Testler: `python -m unittest discover -s tests -t .` · Statik kontrol: `python 
 Varsayılan RapidOCR: **İngilizce + Çince** (Almanca/Fransızca/İspanyolca metin kullanıcı testinde çalıştı). Japonca, Korece, Kiril, Arapça için ya Tesseract (+ dil paketleri) ya da `requirements-optional.txt` içindeki `rapidocr` v3 (ilk kullanımda model indirir) gerekir; arayüz desteklenmeyen dilleri listelemez.
 
 ## Bilinen sınırlar
-Exclusive Fullscreen oyunlarda katman görünmeyebilir; anti-cheat uyumluluğu garanti edilmez. Tüm liste: `FAZ_01_REPORT.md → Known Limitations`.
+Exclusive Fullscreen oyunlarda katman görünmeyebilir; anti-cheat uyumluluğu garanti edilmez. Tüm liste: `BUGFIX_REPORT.md` ve `docs/FAZ_01_REPORT_v0.2.0.md`.
 
 ## Dosya yapısı
 `main.py` denetleyici · `pipeline.py` OCR→çeviri akışı · `translation_service.py` + `providers/` motorlar · `textblocks.py` gruplama · `langdetect_local.py` dil filtresi · `overlay_layout.py` yerleşim · `overlay*.py`, `capture.py`, `ui/` Qt katmanı · `hotkey_core.py`, `hotkeys.py` kısayollar · `config.py`, `secrets_store.py` ayarlar · `packaging/`, `tools/`, `tests/`.

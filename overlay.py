@@ -19,16 +19,22 @@ class ResultOverlay(QWidget):
 
     closed = Signal()
 
-    def __init__(self, geometry: QRect, result: LayoutResult, cfg, previous_hwnd: int = 0, hint: str = "") -> None:
+    def __init__(self, geometry: QRect, result: LayoutResult, cfg, previous_hwnd: int = 0, hint: str = "",
+                 no_focus: bool = False) -> None:
         super().__init__()
+        # no_focus: the source is a full-screen window. Activating our window would deactivate the game (an exclusive
+        # full-screen game drops to the desktop), so the overlay is shown without ever taking focus. Mouse still works.
+        self._no_focus = bool(no_focus)
         self._click_through = bool(cfg.click_through)
         flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
         if self._click_through:
-            flags |= Qt.WindowType.WindowTransparentForInput | Qt.WindowType.WindowDoesNotAcceptFocus
+            flags |= Qt.WindowType.WindowTransparentForInput
+        if self._click_through or self._no_focus:
+            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
         self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
-        if self._click_through:
+        if self._click_through or self._no_focus:
             self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         else:
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
@@ -37,7 +43,8 @@ class ResultOverlay(QWidget):
         self._cfg = cfg
         self._result: LayoutResult | None = result
         self._prev_hwnd = previous_hwnd
-        self._hint = hint or ("Click a box to copy  •  Esc / right-click to close" if not self._click_through else "")
+        self._hint = hint or ("Click a box to copy  •  right-click to close" if self._no_focus else
+                              "Click a box to copy  •  Esc / right-click to close" if not self._click_through else "")
         QTimer.singleShot(4000, self._clear_hint)
         if cfg.overlay_autohide_seconds > 0:
             QTimer.singleShot(int(cfg.overlay_autohide_seconds * 1000), self.close)
@@ -45,7 +52,7 @@ class ResultOverlay(QWidget):
     def open(self) -> None:
         self.show()
         self.raise_()
-        if not self._click_through:
+        if not (self._click_through or self._no_focus):
             self.activateWindow()
             self.setFocus()
 
@@ -88,13 +95,16 @@ class ResultOverlay(QWidget):
                 return
         self.close()
 
+    def wheelEvent(self, e) -> None:
+        self.close()                       # the user is scrolling: the translation no longer matches the page
+
     def keyPressEvent(self, e) -> None:
         if e.key() == Qt.Key.Key_Escape:
             self.close()
 
     def closeEvent(self, e) -> None:
         self._result = None                                              # release layout data with the window
-        if not self._click_through and self._prev_hwnd:
+        if not (self._click_through or self._no_focus) and self._prev_hwnd:
             QTimer.singleShot(0, lambda h=self._prev_hwnd: winutil.restore_foreground_window(h))
         self.closed.emit()
         super().closeEvent(e)

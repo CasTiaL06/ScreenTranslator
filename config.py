@@ -44,6 +44,7 @@ class Config:
     libretranslate_url: str = ""
     libretranslate_api_key: str = ""
     retry_extra_attempts: int = 2
+    operation_timeout_seconds: int = 60        # hard upper bound for one translation request incl. retries
     cache_max_entries: int = 2000
     # recognition
     ocr_engine: str = "rapidocr"               # rapidocr | tesseract

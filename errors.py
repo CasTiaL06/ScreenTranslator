@@ -20,6 +20,7 @@ class ErrorKind(str, Enum):
     CANCELLED = "cancelled"
     NOT_CONFIGURED = "not_configured"
     UNSUPPORTED = "unsupported"
+    TRUNCATED = "truncated"                # model output hit its token limit (split the request)
 
 
 RETRYABLE_KINDS = frozenset({
@@ -42,6 +43,7 @@ USER_MESSAGES = {
     ErrorKind.CANCELLED: "Translation cancelled.",
     ErrorKind.NOT_CONFIGURED: "No translation engine is configured. Open Settings > Translation.",
     ErrorKind.UNSUPPORTED: "This engine cannot translate the selected language pair.",
+    ErrorKind.TRUNCATED: "The translation was cut off by the service.",
 }
 
 _REDACTIONS = [

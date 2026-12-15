@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 
 from geometry import Rect
-from langdetect_local import looks_technical
+from langdetect_local import detect, looks_technical
 
 
 class Kind(str, Enum):
@@ -193,6 +193,9 @@ def _can_continue(prev: Line, ln: Line, group: list[Line], mode: GroupMode) -> b
     # ---- smart-only guards ----
     if is_bullet(ln.text) or is_numbered(ln.text):
         return False                                      # list items start new blocks
+    da, db = detect(prev.text), detect(ln.text)           # never merge a reliably English line with a reliably Turkish one
+    if da.reliable and db.reliable and da.lang and db.lang and da.lang != db.lang:
+        return False
     if (is_bullet(first.text) or is_numbered(first.text)) and not (
             first.x + 0.3 * h <= ln.x <= first.x + 4.5 * h or left_aligned):
         return False
@@ -265,6 +268,11 @@ def group(lines: list[Line], mode: GroupMode | str = GroupMode.SMART,
                 best.append(ln)
 
     blocks = [_make_block(i, g) for i, g in enumerate(sorted(groups, key=lambda g: (g[0].y, g[0].x)), 1)]
+    if region_size and region_size[0] > 0:             # a single line centred in the capture is a centred heading/label
+        rw = region_size[0]
+        for b in blocks:
+            if b.n_lines == 1 and abs(b.cx - rw / 2) < 0.025 * rw and b.x > 0.12 * rw:
+                b.align = "center"
     if mode is GroupMode.SMART:
         _classify(blocks, ordered, region_size)
     return blocks

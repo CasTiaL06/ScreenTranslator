@@ -1,5 +1,36 @@
 # Changelog
 
+## 0.2.1 — Bug fix & stability
+
+> Kaynak ve 210 otomatik test hazır (Linux sandbox). Windows, gerçek Qt, gerçek API ve GitHub Actions ile **çalıştırılmadı**;
+> Setup/Portable paketleri bu ortamda üretilmedi. Ayrıntı ve kanıt düzeyleri: `BUGFIX_REPORT.md`.
+
+### Fixed
+- **Eksik çeviri:** tamamı büyük harfli kısa etiketler (PLAY, EXIT, SAVE, MENU, OK…) hiç gönderilmiyordu (kanıtlı); yalnızca bilinen kısaltmalar atlanır.
+- Sağlayıcı yanıtı artık yerelde denetlenir: aynen bırakılan, çok kısa, yarı çevrilmiş sonuçlar için tek seferlik zorunlu onarım turu; kalan sorunlar "Partial result…" ile bildirilir. Şüpheli sonuçlar önbelleğe girmez.
+- Modelin atladığı kimlikler tüm isteği düşürmüyor; eksikler daha küçük isteklerle yeniden istenir. Kesilen (MAX_TOKENS) yanıt bölünerek tekrarlanır. `temperature=0`.
+- Metin kutusu çiziminde sessiz kırpma kapatıldı (`TextDontClip`).
+- Çevrilmeyen/atlanan metinler yerleşimde engel sayılır (Below/Replace/Bilingual artık onları kapatmaz).
+- Farklı dildeki satırlar tek blokta birleşmez; ortalanmış tek satır başlıklar ortalı kalır.
+- İptal/zaman aşımı sonrası kilit anında açılır; iptal edilen işin geç sonucu veya hatası gösterilmez; işlem üst sınırı 60 sn.
+- Alt+Tab, pencere küçültme/kapatma ve ekran değişikliğinde eski overlay kapanır.
+- Smart Replace her zaman opak; başlık dolgusu metin yüksekliğiyle ölçeklenir; Floating Box en az %92 opak; Bilingual'da ayırıcı çizgi.
+- Diagnostics "Memory" Windows'ta n/a gösteriyordu (eksik ctypes prototipleri).
+- **Setup üretilmiyordu:** PowerShell `$env:ProgramFiles(x86)` ayrıştırma hatası + hata vermeden "başarılı" bitme.
+
+### Added
+- Her çalıştırmada blok sayaçları (satır → blok → atlanan → gönderilen → çevrilen → gösterilen), API süresi, bekleme süresi, deneme sayısı, belirteç sayıları; başarısız/iptal çalıştırmalar da Diagnostics'te.
+- Tam ekran kaynak pencerede odaksız seçim/overlay (oyunu masaüstüne düşürme riskini azaltmak için; CS2'de doğrulanmadı).
+- Boşluksuz OCR metni için sağlayıcıdan boşluklu kaynak (`source_text`, yalnızca Gemini).
+- Release otomasyonu: `ScreenTranslator-v0.2.1-win-x64-Setup.exe`, `…-Portable.zip`, `SHA256SUMS.txt`; etiket/sürüm denetimi; Setup sessiz kur/kaldır testi; paket yoksa workflow başarısız olur.
+
+### Changed
+- Gemini istek başına 40 blok / 6 000 karakter; okuma zaman aşımı girdiyle ölçeklenir (≤45 sn); gemini modeli açılışta arka planda çözülür.
+- Varsayılan davranışlar, kısayollar, ayarlar ve bellek tasarımı değişmedi.
+
+### Not fixed (kanıt yok)
+Küçük yazıların OCR'da kaçırılması, "gereksiz büyük arka plan kutuları", ikinci monitörde yavaşlık/kalite, kısa gönderide ~30 sn gecikmenin nedeni, sayfa kaydırınca eski çevirinin kalması (güvenilir ve kancasız tespit yok).
+
 ## 0.2.0 — FAZ 01 (Stabilization, Translation Intelligence, Overlay Redesign, Windows)
 
 > Durum: kaynak kod ve otomatik testler tamamlandı (Linux sandbox'ta 154 test geçti). Windows üzerinde çalıştırılmadı;

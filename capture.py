@@ -18,11 +18,14 @@ class RegionSelector(QWidget):
     selected = Signal(QRect)
     cancelled = Signal()
 
-    def __init__(self, pixmap: QPixmap, geometry: QRect) -> None:
+    def __init__(self, pixmap: QPixmap, geometry: QRect, no_focus: bool = False) -> None:
         super().__init__()
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint
-                            | Qt.WindowType.WindowStaysOnTopHint
-                            | Qt.WindowType.Tool)
+        self._no_focus = bool(no_focus)      # full-screen source: never take focus away from the game
+        flags = Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint | Qt.WindowType.Tool
+        if self._no_focus:
+            flags |= Qt.WindowType.WindowDoesNotAcceptFocus
+            self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
+        self.setWindowFlags(flags)
         self.setAttribute(Qt.WidgetAttribute.WA_DeleteOnClose)
         self.setCursor(Qt.CursorShape.CrossCursor)
         self.setMouseTracking(True)
@@ -38,8 +41,9 @@ class RegionSelector(QWidget):
     def open(self) -> None:
         self.show()
         self.raise_()
-        self.activateWindow()
-        self.setFocus()
+        if not self._no_focus:
+            self.activateWindow()
+            self.setFocus()
 
     # -- helpers ------------------------------------------------------------
     def _sel(self) -> QRect | None:
@@ -84,7 +88,8 @@ class RegionSelector(QWidget):
             p.fillRect(QRect(sel.x(), max(0, sel.y() - 22), 90, 20), QColor(0, 0, 0, 170))
             p.drawText(sel.x() + 6, max(14, sel.y() - 7), label)
 
-        hint = "Drag to select an area   •   Enter: whole screen   •   Esc: cancel"
+        hint = ("Drag to select an area   •   Right-click: cancel" if self._no_focus else
+                "Drag to select an area   •   Enter: whole screen   •   Esc: cancel")
         p.setFont(QFont(self.font().family(), 12))
         w = p.fontMetrics().horizontalAdvance(hint) + 32
         box = QRect((self.width() - w) // 2, 24, w, 32)

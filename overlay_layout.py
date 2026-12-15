@@ -65,6 +65,7 @@ class Placed:
     bold: bool = False
     covers_original: bool = False
     sub_px: int = 0                  # bilingual: size of the original-text line
+    pad: float = 4.0                 # inner padding used by this box (scales with the text height)
 
 
 @dataclass
@@ -72,6 +73,18 @@ class LayoutResult:
     placed: list = field(default_factory=list)
     panel: list = field(default_factory=list)
     warnings: list = field(default_factory=list)
+
+
+COVER_MIN_OPACITY = 92
+
+
+def box_alpha(opacity_pct: int, covers_original: bool, placement: str) -> int:
+    """0-255 alpha for a theme-coloured box. Boxes that sit on top of original text are never more transparent
+    than 92 %: otherwise the English text shows through and hurts readability (Floating Box complaint)."""
+    if placement == "panel":
+        return 245
+    pct = max(opacity_pct, COVER_MIN_OPACITY) if covers_original else opacity_pct
+    return int(255 * min(100, max(0, pct)) / 100)
 
 
 def approx_measure(text: str, px: int, max_w: float, bold: bool = False) -> tuple[float, float]:
@@ -164,14 +177,19 @@ class _Engine:
                           max(1.0, bounds.w - 2 * s.margin), max(1.0, bounds.h - 2 * s.margin))
 
     # text height for an item at a font size and box width (includes the bilingual original line)
+    def pad_of(self, it: LayoutItem) -> float:
+        """Padding grows with the text height so tall glyph rows (headings) are fully covered."""
+        return max(self.s.pad, round(0.15 * it.line_h, 1))
+
     def _text_metrics(self, it: LayoutItem, px: int, box_w: float) -> tuple[float, float]:
-        inner_w = max(1.0, box_w - 2 * self.s.pad)
+        pad = self.pad_of(it)
+        inner_w = max(1.0, box_w - 2 * pad)
         w, h = self.measure(it.text, px, inner_w, it.bold)
         if self.s.mode is Mode.BILINGUAL and it.orig_text:
             sub = max(self.s.min_font_px - 2, int(px * 0.78))
             w2, h2 = self.measure(it.orig_text, sub, inner_w, False)
-            w, h = max(w, w2), h + h2 + 2
-        return w + 2 * self.s.pad, h + 2 * self.s.pad
+            w, h = max(w, w2), h + h2 + 4          # +4: divider line and gap drawn between the two texts
+        return w + 2 * pad, h + 2 * pad
 
     def base_px(self, it: LayoutItem) -> int:
         est = it.line_h * self.s.em_ratio * self.s.font_scale
@@ -180,7 +198,7 @@ class _Engine:
     def place_in_context(self, it: LayoutItem, obstacles: list[Rect]) -> Placed | None:
         """REPLACE / FLOATING / BILINGUAL: grow from the original rectangle into free space."""
         s = self.s
-        r = it.rect.inset(-s.pad)
+        r = it.rect.inset(-self.pad_of(it))
         b = self.bounds                                     # the cover patch may reach the very edge, never beyond
         x0, y0 = max(r.x, b.x), max(r.y, b.y)
         r = Rect(x0, y0, max(1.0, min(r.right, b.right) - x0), max(1.0, min(r.bottom, b.bottom) - y0))
@@ -268,21 +286,33 @@ class _Engine:
         sub = max(self.s.min_font_px - 2, int(px * 0.78)) if (self.s.mode is Mode.BILINGUAL and it.orig_text) else 0
         return Placed(id=it.id, rect=rect, font_px=px, text=it.text, orig_text=it.orig_text if sub else "",
                       placement=placement, align=it.align, bg=it.bg, fg=it.fg, flat=it.flat, bold=it.bold,
-                      covers_original=covers, sub_px=sub)
+                      covers_original=covers, sub_px=sub, pad=self.pad_of(it))
+
+
+def _mostly_inside(a: Rect, b: Rect) -> bool:
+    """True when `a` overlaps `b` for more than 30 % of the smaller one (an obstacle that IS the item itself)."""
+    ix = max(0.0, min(a.right, b.right) - max(a.x, b.x))
+    iy = max(0.0, min(a.bottom, b.bottom) - max(a.y, b.y))
+    smaller = max(1.0, min(a.w * a.h, b.w * b.h))
+    return ix * iy > 0.3 * smaller
 
 
 def layout(items: list[LayoutItem], bounds: Rect, settings: LayoutSettings | None = None,
-           measure: Measurer = approx_measure) -> LayoutResult:
+           measure: Measurer = approx_measure, extra_obstacles: list[Rect] | tuple = ()) -> LayoutResult:
+    """`extra_obstacles`: text that stays visible but is not being translated (already-Turkish blocks, numbers,
+    blocks the provider did not answer). v0.2.0 ignored them, so Below/Replace boxes could cover other text."""
     s = settings or LayoutSettings()
     eng = _Engine(items, bounds, s, measure)
     result = LayoutResult()
     ordered = sorted(items, key=lambda i: (round(i.rect.y / max(i.line_h, 1.0)), i.rect.x))
     placed_rects: list[Rect] = []
     overflow: list[LayoutItem] = []
+    extra = list(extra_obstacles)
 
     for it in ordered:
-        raw = [o.rect for o in items if o is not it]
-        padded = [o.rect.inset(-s.pad) for o in items if o is not it]
+        mine = [o for o in extra if not _mostly_inside(o, it.rect)]
+        raw = [o.rect for o in items if o is not it] + mine
+        padded = [o.rect.inset(-s.pad) for o in items if o is not it] + [o.inset(-s.pad) for o in mine]
         if s.mode is Mode.BELOW:
             p = eng.place_adjacent(it, padded + placed_rects)
         else:
@@ -330,7 +360,7 @@ def _build_panel(items: list[LayoutItem], eng: _Engine, result: LayoutResult) ->
 
 
 def check_layout(result: LayoutResult, bounds: Rect, measure: Measurer = approx_measure,
-                 pad: float = 4.0) -> list[str]:
+                 pad: float = 4.0, obstacles: list[Rect] | tuple = ()) -> list[str]:
     """Return a list of problems (empty == valid). Used by tests and debug diagnostics."""
     problems: list[str] = []
     ps = result.placed
@@ -340,11 +370,16 @@ def check_layout(result: LayoutResult, bounds: Rect, measure: Measurer = approx_
         for b in ps[i + 1:]:
             if a.rect.intersects(b.rect, 0.0):
                 problems.append(f"{a.id}/{b.id}: overlap")
+    for a in ps:
+        for o in obstacles:
+            if a.rect.intersects(o, 0.0) and not _mostly_inside(o, a.rect.inset(a.pad)):
+                problems.append(f"{a.id}: covers visible text")
     for a in ps + result.panel:
-        _, h = measure(a.text, a.font_px, a.rect.w - 2 * pad, a.bold)
+        pd = a.pad if a.pad else pad
+        _, h = measure(a.text, a.font_px, a.rect.w - 2 * pd, a.bold)
         extra = 0.0
         if a.sub_px and a.orig_text:
-            extra = measure(a.orig_text, a.sub_px, a.rect.w - 2 * pad, False)[1] + 2
-        if h + extra + 2 * pad > a.rect.h + 0.6:
+            extra = measure(a.orig_text, a.sub_px, a.rect.w - 2 * pd, False)[1] + 4
+        if h + extra + 2 * pd > a.rect.h + 0.6:
             problems.append(f"{a.id}: text clipped")
     return problems

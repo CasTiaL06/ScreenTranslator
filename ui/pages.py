@@ -14,6 +14,7 @@ from config import LANGUAGES
 from errors import TranslationError
 from geometry import Rect
 from hotkey_core import validate_hotkeys
+import metrics
 from metrics import METRICS, process_rss_mb
 from ocr_languages import available_profiles, profile_or_default
 from overlay_layout import LayoutItem, LayoutSettings, Mode, layout
@@ -395,7 +396,7 @@ class OverlayPage(Page):
         self.opacity = SliderRow(30, 100, 92, " %")
         self.font = SliderRow(70, 160, 100, " %")
         self.radius = SliderRow(0, 20, 6, " px")
-        c.row("Box opacity", self.opacity)
+        c.row("Box opacity", self.opacity, "Boxes that cover original text are never less than 92 % opaque, so the text underneath stays hidden.")
         c.row("Font size", self.font, "Relative to the estimated size of the original text.")
         c.row("Corner radius", self.radius)
         self.body.addWidget(c)
@@ -559,7 +560,7 @@ class DiagnosticsPage(Page):
         super().__init__(ctx)
         self.vals: dict[str, QLabel] = {}
         for title, keys in (("Application", ["Version", "Startup time", "Memory (this process)", "OCR model", "Shortcuts"]),
-                            ("Last translation", ["Engine / model", "OCR initialisation", "OCR", "Translation", "Layout + overlay", "Total", "Blocks"]),
+                            ("Last translation", ["Result", "Engine / model", "Blocks", "Capture", "OCR initialisation", "OCR", "API", "Layout + overlay", "Total"]),
                             ("Cache", ["Entries", "Hits / misses", "Hit rate"])):
             card = Card(title)
             for k in keys:
@@ -581,21 +582,30 @@ class DiagnosticsPage(Page):
         v["Version"].setText(__version__)
         v["Startup time"].setText(f"{METRICS.startup_ms:.0f} ms" if METRICS.startup_ms else "—")
         rss = process_rss_mb()
-        v["Memory (this process)"].setText("n/a" if rss is None else f"{rss:.0f} MB")
+        v["Memory (this process)"].setText(f"{rss:.0f} MB" if rss is not None else f"n/a ({metrics.RSS_ERROR or 'unavailable'})")
         v["OCR model"].setText("loaded" if ctx.ocr.loaded else "not loaded")
         st = ctx.hotkey_status()
         v["Shortcuts"].setText(", ".join(f"{k}: {'ok' if r.ok else 'FAILED'}" for k, r in st.items()) or "not registered")
+        rows = ("Result", "Engine / model", "Blocks", "Capture", "OCR initialisation", "OCR", "API", "Layout + overlay", "Total")
         if m is None:
-            for k in ("Engine / model", "OCR initialisation", "OCR", "Translation", "Layout + overlay", "Total", "Blocks"):
+            for k in rows:
                 v[k].setText("—")
         else:
+            res = m.outcome + (f" ({m.error_kind})" if m.error_kind and m.error_kind != m.outcome else "")
+            v["Result"].setText(res or "—")
             v["Engine / model"].setText(f"{m.provider or '—'} / {m.model or '—'}" + (" (fallback)" if m.fallback_used else ""))
+            v["Blocks"].setText(f"{m.lines_detected} lines → {m.blocks} blocks → skipped {m.skipped_target} target-language + "
+                                f"{m.skipped_non_linguistic} non-text → sent {m.sent} → translated {m.translated_blocks} "
+                                f"(kept as is {m.unchanged_kept}, missing {m.missing}, doubtful {m.suspect}) → shown {m.displayed}"
+                                + (f" ({m.panel_items} in side panel)" if m.panel_items else ""))
+            v["Capture"].setText(m.capture_info or "—")
             v["OCR initialisation"].setText(f"{m.ocr_init_ms:.0f} ms" if m.ocr_init_ms else "model already loaded")
-            v["OCR"].setText(f"{m.ocr_ms:.0f} ms")
-            v["Translation"].setText(f"{m.translate_ms:.0f} ms ({m.retries} retries)")
+            v["OCR"].setText(f"{m.ocr_ms:.0f} ms (capture {m.capture_ms:.0f} ms, grouping {m.group_ms:.0f} ms)")
+            tok = f", {m.thought_tokens} thinking / {m.output_tokens} output tokens" if (m.thought_tokens or m.output_tokens) else ""
+            v["API"].setText(f"{m.api_ms:.0f} ms in requests, {m.retries} retries ({m.retry_wait_ms:.0f} ms waiting), "
+                             f"cache {m.cache_hits}/{m.cache_hits + m.cache_misses}{tok}")
             v["Layout + overlay"].setText(f"{m.layout_ms:.0f} + {m.overlay_ms:.0f} ms")
             v["Total"].setText(f"{m.total_ms:.0f} ms")
-            v["Blocks"].setText(f"{m.blocks} found, {m.translated_blocks} translated")
         s = ctx.cache.stats()
         v["Entries"].setText(f"{s['entries']} / {s['max_entries']}")
         v["Hits / misses"].setText(f"{s['hits']} / {s['misses']}")

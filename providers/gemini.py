@@ -75,10 +75,10 @@ class GeminiClient:
         self._disk = use_disk_cache
 
     # -- HTTP --------------------------------------------------------------------------------
-    def _request(self, method: str, url: str, **kwargs) -> dict:
+    def _request(self, method: str, url: str, timeout=None, **kwargs) -> dict:
         headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
         try:
-            r = self.session.request(method, url, headers=headers, timeout=self.timeout, **kwargs)
+            r = self.session.request(method, url, headers=headers, timeout=timeout or self.timeout, **kwargs)
         except requests.exceptions.Timeout as exc:
             raise TranslationError(ErrorKind.TIMEOUT, exc.__class__.__name__, provider="gemini") from exc
         except requests.exceptions.ConnectionError as exc:
@@ -145,8 +145,8 @@ class GeminiClient:
     def get_model(self, model_id: str) -> dict:
         return self._request("GET", f"{BASE_URL}/models/{model_id.split('/')[-1]}")
 
-    def generate(self, model_id: str, body: dict) -> dict:
-        return self._request("POST", f"{BASE_URL}/models/{model_id.split('/')[-1]}:generateContent", json=body)
+    def generate(self, model_id: str, body: dict, timeout=None) -> dict:
+        return self._request("POST", f"{BASE_URL}/models/{model_id.split('/')[-1]}:generateContent", timeout=timeout, json=body)
 
     # -- diagnostics for the "Test API Connection" button --------------------------------------
     def test_connection(self, model_id: str = "") -> list[tuple[str, bool, str]]:
@@ -178,11 +178,21 @@ def extract_text(data: dict) -> str:
     cands = data.get("candidates") or []
     if not cands:
         raise TranslationError(ErrorKind.EMPTY_RESPONSE, "no candidates", provider="gemini")
+    finish = str(cands[0].get("finishReason", ""))
+    if finish == "MAX_TOKENS":                   # the JSON is cut off: the caller splits the request instead of retrying it
+        raise TranslationError(ErrorKind.TRUNCATED, "finishReason=MAX_TOKENS", provider="gemini")
     parts = (cands[0].get("content") or {}).get("parts") or []
     text = "".join(str(p.get("text", "")) for p in parts if isinstance(p, dict) and not p.get("thought"))
     if not text.strip():
-        raise TranslationError(ErrorKind.EMPTY_RESPONSE, f"finish={cands[0].get('finishReason')}", provider="gemini")
+        raise TranslationError(ErrorKind.EMPTY_RESPONSE, f"finish={finish}", provider="gemini")
     return text
+
+
+def usage_of(data: dict) -> dict:
+    """Token counts only (no content): prompt / output / thinking tokens, for the Diagnostics page."""
+    u = data.get("usageMetadata") or {}
+    return {"prompt": int(u.get("promptTokenCount", 0) or 0), "output": int(u.get("candidatesTokenCount", 0) or 0),
+            "thoughts": int(u.get("thoughtsTokenCount", 0) or 0)}
 
 
 def parse_json_text(text: str):
@@ -195,8 +205,11 @@ def parse_json_text(text: str):
         raise TranslationError(ErrorKind.INVALID_RESPONSE, "not valid JSON", provider="gemini") from exc
 
 
-def validate_response(parsed, items: list[RequestItem], target_name: str = "") -> list[TranslatedItem]:
-    """Strict validation: every requested id exactly once, nothing extra, right types, no empty results."""
+def validate_partial(parsed, items: list[RequestItem], target_name: str = "") -> tuple[list[TranslatedItem], list[str]]:
+    """Validate a response; returns (valid results in request order, ids the model did not answer).
+
+    Malformed answers (wrong shape/types, unknown or duplicate ids, empty translations) still raise: they are never
+    accepted. Only *missing* ids are tolerated here so that the caller can re-request exactly those."""
     def bad(msg: str) -> TranslationError:
         return TranslationError(ErrorKind.INVALID_RESPONSE, msg, provider="gemini")
 
@@ -225,11 +238,23 @@ def validate_response(parsed, items: list[RequestItem], target_name: str = "") -
             trans = strip_label(trans, original, target_name)
         else:
             trans = original
-        seen[eid] = TranslatedItem(eid, trans, needs, src, provider="gemini")
-    missing = [i for i in wanted if i not in seen]
+        fixed = entry.get("source_text")
+        source_text = ""
+        if wanted[eid].fix_spacing and isinstance(fixed, str) and fixed.strip():
+            # accept only a pure re-spacing of the OCR text (same letters, same order) - never a rewrite
+            if "".join(fixed.split()) == "".join(original.split()):
+                source_text = " ".join(fixed.split())
+        seen[eid] = TranslatedItem(eid, trans, needs, src, provider="gemini", source_text=source_text)
+    missing = [i.id for i in items if i.id not in seen]
+    return [seen[i.id] for i in items if i.id in seen], missing
+
+
+def validate_response(parsed, items: list[RequestItem], target_name: str = "") -> list[TranslatedItem]:
+    """Strict variant: every requested id must be present."""
+    out, missing = validate_partial(parsed, items, target_name)
     if missing:
-        raise bad(f"missing ids: {len(missing)}")
-    return [seen[i.id] for i in items]
+        raise TranslationError(ErrorKind.INVALID_RESPONSE, f"missing ids: {len(missing)}", provider="gemini")
+    return out
 
 
 class GeminiProvider(Provider):
@@ -237,12 +262,14 @@ class GeminiProvider(Provider):
     label = "Gemini API"
     paid_possible = True           # a key on a billing-enabled project can incur cost
     local = False
-    max_items = 60
-    max_chars = 9000
+    supports_force = True
+    max_items = 40
+    max_chars = 6000
 
     def __init__(self, client: GeminiClient, model: str = "") -> None:
         self.client = client
         self._model = model
+        self.last_usage: dict = {}
 
     def is_configured(self) -> bool:
         return bool(self.client.api_key)
@@ -256,8 +283,9 @@ class GeminiProvider(Provider):
         return self._model
 
     def translate_batch(self, items, target_name, target_code, cancel):
+        """Returns the valid answers. Ids the model skipped are simply absent (the service re-requests them)."""
         model = self.model_id
-        gen = {"temperature": 0.2, "responseMimeType": "application/json", "responseSchema": RESPONSE_SCHEMA}
+        gen = {"temperature": 0.0, "responseMimeType": "application/json", "responseSchema": RESPONSE_SCHEMA}
         if re.search(r"gemini-2\.5-flash", model):
             gen["thinkingConfig"] = {"thinkingBudget": 0}    # known-supported on 2.5 Flash; omitted elsewhere
         body = {
@@ -265,9 +293,12 @@ class GeminiProvider(Provider):
             "contents": [{"role": "user", "parts": [{"text": user_payload(items)}]}],
             "generationConfig": gen,
         }
-        data = self.client.generate(model, body)
+        chars = sum(len(i.text) for i in items)
+        read_timeout = min(45.0, 12.0 + chars / 250.0)           # scales with the work, never unbounded
+        data = self.client.generate(model, body, timeout=(5, read_timeout))
+        self.last_usage = usage_of(data)
         parsed = parse_json_text(extract_text(data))
-        out = validate_response(parsed, items, target_name)
+        out, _missing = validate_partial(parsed, items, target_name)
         for o in out:
             o.provider = self.name
         return out

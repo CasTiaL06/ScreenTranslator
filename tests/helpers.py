@@ -7,6 +7,11 @@ from errors import TranslationError
 from providers.base import Provider, RequestItem, TranslatedItem
 
 
+def pseudo_tr(text: str) -> str:
+    """Deterministic stand-in for a real translation that is not English-looking (so quality checks stay quiet)."""
+    return " ".join(f"çeviri{len(w)}" for w in text.split()) or "çeviri"
+
+
 class FakeProvider(Provider):
     """Scripted provider. `script` items: a TranslationError (raised) or None (success: echo 'TR:'+text)."""
 
@@ -27,7 +32,7 @@ class FakeProvider(Provider):
         step = self.script.pop(0) if self.script else None
         if isinstance(step, Exception):
             raise step
-        return [TranslatedItem(i.id, "TR:" + i.text, True, "en", provider=self.name) for i in items]
+        return [TranslatedItem(i.id, pseudo_tr(i.text), True, "en", provider=self.name) for i in items]
 
 
 class FakeResponse:
@@ -51,7 +56,7 @@ class FakeSession:
         self.requests: list[dict] = []
 
     def request(self, method, url, headers=None, timeout=None, **kw):
-        self.requests.append({"method": method, "url": url, "headers": headers or {}, **kw})
+        self.requests.append({"method": method, "url": url, "headers": headers or {}, "timeout": timeout, **kw})
         r = self.responses.pop(0)
         if isinstance(r, Exception):
             raise r

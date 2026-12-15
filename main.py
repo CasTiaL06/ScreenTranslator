@@ -21,7 +21,7 @@ from errors import ErrorKind, TranslationError
 from geometry import Rect, logical_to_pixel, scale_factors
 from hotkeys import HotkeyService
 from log_setup import get_logger, setup_logging
-from metrics import METRICS, Stopwatch
+from metrics import METRICS, RunTimings, Stopwatch
 from ocr_engine import OcrEngine, OcrError
 from overlay import ResultOverlay, Toast
 from overlay_layout import LayoutSettings, Mode, layout
@@ -40,8 +40,8 @@ HOTKEY_NAMES = {"region": "Select area", "fullscreen": "Whole screen", "dismiss"
 
 
 class Controller(QObject):
-    result_ready = Signal(object)          # (PipelineResult, QRect geometry)
-    failed = Signal(str, str)              # user message, error kind
+    result_ready = Signal(object)          # (job id, PipelineResult, QRect geometry)
+    failed = Signal(int, str, str)         # job id, user message, error kind
     status = Signal(str)                   # progress text (e.g. retrying)
 
     def __init__(self, app: QApplication, args) -> None:
@@ -65,7 +65,7 @@ class Controller(QObject):
         self.ocr = OcrEngine()
         self.service = TranslationService(self.cache, lambda name, cfg: build_provider(name, cfg), ProviderHealth())
         self.pipeline = Pipeline(self.ocr, self.service)
-        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="st")
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="st")   # a hung request must not block the next job
         self.toast = Toast()
         self.selector: RegionSelector | None = None
         self.overlay: ResultOverlay | None = None
@@ -74,6 +74,22 @@ class Controller(QObject):
         self._prev_hwnd = 0
         self._capture_ms = 0.0
         self._last_trigger = 0.0
+        self._job = 0                       # bumped on start AND cancel: results of older jobs are dropped
+        self._timings: RunTimings | None = None
+        self._source_hwnd = 0               # window the translation belongs to (0 = unknown / our own)
+        self._no_focus = False              # source is full screen: never take focus from it
+        self._overlay_geo: QRect | None = None
+        self._overlay_screen = None
+        self._screens_hooked: set = set()
+        self._watch = QTimer(self)
+        self._watch.setInterval(400)
+        self._watch.timeout.connect(self._watch_tick)
+        self._watchdog = QTimer(self)
+        self._watchdog.setSingleShot(True)
+        self._watchdog.timeout.connect(self._on_watchdog)
+        gapp = QGuiApplication.instance()
+        for sig in ("screenAdded", "screenRemoved", "primaryScreenChanged"):
+            getattr(gapp, sig).connect(self._screens_changed)
 
         self.result_ready.connect(self._show_result)
         self.failed.connect(self._show_error)
@@ -94,6 +110,8 @@ class Controller(QObject):
 
         if self.first_run or not (self.cfg.start_minimized or args.minimized):
             QTimer.singleShot(200, self.show_window)
+        if self.cfg.api_key:
+            self.pool.submit(self._prewarm_model)       # resolve the Gemini model in the background (no RAM cost)
         METRICS.startup_ms = (time.perf_counter() - _T0) * 1000.0
         log.info("ready in %.0f ms", METRICS.startup_ms)
         if any("WARNING" in n for n in self.notes):
@@ -143,7 +161,7 @@ class Controller(QObject):
         self.act_open.triggered.connect(self.show_window)
         self.act_region.triggered.connect(lambda: self.quick_translate(False))
         self.act_full.triggered.connect(lambda: self.quick_translate(True))
-        self.act_cancel.triggered.connect(self.cancel_current)
+        self.act_cancel.triggered.connect(lambda *_: self.cancel_current())   # triggered(bool) must not become `reason`
         act_quit.triggered.connect(self.quit)
         for a in (self.act_open, None, self.act_region, self.act_full, self.act_cancel, None, act_quit):
             menu.addSeparator() if a is None else menu.addAction(a)
@@ -222,12 +240,74 @@ class Controller(QObject):
         elif self.selector is not None:
             self.selector.close()
 
-    @Slot()
-    def cancel_current(self) -> None:
-        if self.busy:
-            self.cancel.cancel()
-            self._notify("Cancelling…", 1500)
+    # ---- job lifecycle -----------------------------------------------------------------------
+    def _finish_job(self) -> None:
+        """Single place that releases the busy state (success, error, cancel, timeout)."""
+        self.busy = False
+        self._watchdog.stop()
+        self.toast.hide()
+        if self.overlay is None:
+            self._watch.stop()
 
+    @Slot()
+    def cancel_current(self, reason: str = "Translation cancelled.") -> None:
+        if not self.busy:
+            return
+        self.cancel.cancel()
+        self._job += 1                                   # whatever the worker still produces is now stale
+        t = self._timings
+        if t is not None:
+            t.outcome, t.error_kind = "cancelled", "cancelled"
+            METRICS.record(t)
+        self._finish_job()
+        self._notify(reason, 2500)
+        if not self._no_focus:
+            winutil.restore_foreground_window(self._prev_hwnd)
+
+    def _on_watchdog(self) -> None:
+        if self.busy:
+            log.warning("translation watchdog fired")
+            self.cancel_current("Translation took too long and was stopped.")
+
+    def _watch_tick(self) -> None:
+        """Runs every 400 ms ONLY while a job or an overlay exists. Cheap polling, no hooks, no screen capture."""
+        if not (self.busy or self.overlay is not None):
+            self._watch.stop()
+            return
+        src = self._source_hwnd
+        if src:
+            fg = winutil.get_foreground_window()
+            if winutil.foreground_changed(src, fg, winutil.is_own_window(fg) if fg else False):
+                self._source_gone("Translation closed: you switched to another window.")
+                return
+            if winutil.window_state(src) != "ok":
+                self._source_gone("Translation closed: the source window was minimized or closed.")
+                return
+        if self.overlay is not None and self._overlay_screen is not None:
+            try:
+                if self._overlay_screen.geometry() != self._overlay_geo:
+                    self._source_gone("Translation closed: the display configuration changed.")
+            except RuntimeError:                         # the QScreen object is gone
+                self._source_gone("Translation closed: the display configuration changed.")
+
+    def _source_gone(self, why: str) -> None:
+        log.info("source changed: %s", why)
+        if self.overlay is not None:
+            self.overlay.close()
+        if self.busy:
+            self.cancel_current(why)
+
+    def _screens_changed(self, *_args) -> None:
+        if self.overlay is not None or self.busy:
+            self._source_gone("Translation closed: the display configuration changed.")
+
+    def _hook_screen(self, screen) -> None:
+        if id(screen) in self._screens_hooked:
+            return
+        self._screens_hooked.add(id(screen))
+        screen.geometryChanged.connect(self._screens_changed)
+
+    # ---- capture -----------------------------------------------------------------------------
     def _trigger(self, full: bool) -> None:
         if self.overlay is not None:                        # same shortcut again = toggle off
             self.overlay.close()
@@ -239,6 +319,9 @@ class Controller(QObject):
             return
 
         self._prev_hwnd = winutil.get_foreground_window()
+        own = winutil.is_own_window(self._prev_hwnd) if self._prev_hwnd else False
+        self._source_hwnd = 0 if own else self._prev_hwnd
+        self._no_focus = winutil.is_fullscreen_window(self._source_hwnd)
         self.pool.submit(self._warmup, self.cfg.copy())     # load the OCR model while the user selects
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         geo = screen.geometry()
@@ -247,13 +330,18 @@ class Controller(QObject):
         self._capture_ms = sw.lap_ms()
         if pix.isNull():
             log.error("screen capture returned an empty image")
-            self._notify("Screen capture failed. On macOS allow Screen Recording; on Linux use an X11 session.")
+            self._notify("Screen capture failed. If the game is in exclusive full screen, switch it to Borderless / "
+                         "Windowed. (macOS: allow Screen Recording; Linux: use an X11 session.)")
             return
         pix.setDevicePixelRatio(1.0)                        # raw physical pixels from here on
+        self._screen_name = screen.name()
+        self._overlay_screen = screen
+        self._overlay_geo = QRect(geo)
+        self._hook_screen(screen)
         if full:
             self._process(pix, geo, QRect(0, 0, geo.width(), geo.height()))
             return
-        sel = RegionSelector(pix, geo)
+        sel = RegionSelector(pix, geo, no_focus=self._no_focus)
         self.selector = sel
         sel.selected.connect(lambda r: self._on_selected(pix, geo, r))
         sel.cancelled.connect(self._on_cancelled)
@@ -265,43 +353,82 @@ class Controller(QObject):
         except Exception:
             log.warning("OCR warm-up failed", exc_info=False)
 
+    def _prewarm_model(self) -> None:
+        try:
+            p = build_provider("gemini", self.cfg.copy())
+            if p is not None and p.is_configured():
+                _ = p.model_id
+        except Exception:
+            pass
+
     def _on_selected(self, pix, geo: QRect, rect: QRect) -> None:
         self.selector = None
         self._process(pix, geo, rect)
 
     def _on_cancelled(self) -> None:
         self.selector = None
-        winutil.restore_foreground_window(self._prev_hwnd)
+        if not self._no_focus:
+            winutil.restore_foreground_window(self._prev_hwnd)
 
-    # ---------------------------------------------------------------- pipeline
+    # ---- pipeline ----------------------------------------------------------------------------
     def _process(self, pix, geo: QRect, sel: QRect) -> None:
-        sx, sy = scale_factors(pix.width(), pix.height(), geo.width(), geo.height())
-        px = logical_to_pixel(Rect(sel.x(), sel.y(), sel.width(), sel.height()), sx, sy, pix.width(), pix.height())
-        if px.w < 4 or px.h < 4:
-            self._notify("The selected area is too small.", 2000)
-            return
-        crop = pix.copy(QRect(int(px.x), int(px.y), int(px.w), int(px.h))).toImage()
-        self.busy = True
-        self.cancel = CancelToken()
-        self._notify("Recognizing and translating…", 0)
-        self.pool.submit(self._work, crop, self.cfg.copy(), geo, (px.x / sx, px.y / sy), sx, sy, self.cancel, self._capture_ms)
+        try:
+            sx, sy = scale_factors(pix.width(), pix.height(), geo.width(), geo.height())
+            px = logical_to_pixel(Rect(sel.x(), sel.y(), sel.width(), sel.height()), sx, sy, pix.width(), pix.height())
+            if px.w < 4 or px.h < 4:
+                self._notify("The selected area is too small.", 2000)
+                return
+            crop = pix.copy(QRect(int(px.x), int(px.y), int(px.w), int(px.h))).toImage()
+            t = RunTimings()
+            t.capture_ms = self._capture_ms
+            t.capture_info = f"{pix.width()}x{pix.height()} px, scale {sx:.2f}x{sy:.2f}, area {int(px.w)}x{int(px.h)}, {getattr(self, '_screen_name', '?')}"
+            self._timings = t
+            self._job += 1
+            job = self._job
+            self.busy = True
+            self.cancel = CancelToken()
+            self._notify("Recognizing and translating…", 0)
+            self._watch.start()
+            self._watchdog.start(int((self.cfg.operation_timeout_seconds + 5) * 1000))
+            self.pool.submit(self._work, job, crop, self.cfg.copy(), geo, (px.x / sx, px.y / sy), sx, sy, self.cancel, t)
+        except Exception:
+            log.exception("could not start translation")
+            self._finish_job()
+            self._notify("Something went wrong. Details are in the log file.")
 
-    def _work(self, crop, cfg, geo: QRect, origin, sx: float, sy: float, cancel: CancelToken, capture_ms: float) -> None:
+    def _work(self, job: int, crop, cfg, geo: QRect, origin, sx: float, sy: float, cancel: CancelToken, t: RunTimings) -> None:
+        started = time.perf_counter()
         try:
             rgb = qimage_to_rgb(crop)
             del crop
-            result = self.pipeline.run(rgb, cfg, origin, sx, sy, cancel, on_status=self.status.emit)
-            result.timings.capture_ms = capture_ms
-            self.result_ready.emit((result, geo))
+            result = self.pipeline.run(rgb, cfg, origin, sx, sy, cancel, on_status=lambda s: job == self._job and self.status.emit(s),
+                                       timings=t)
+            if job != self._job or cancel.cancelled:
+                return                                       # cancelled or superseded while we were working: drop silently
+            self.result_ready.emit((job, result, geo))
         except TranslationError as exc:
             log.warning("translation failed: %s", exc.log_line())
-            self.failed.emit(exc.user_message, exc.kind.value)
+            self._record_failure(job, t, started, exc.kind.value)
+            if job == self._job and exc.kind is not ErrorKind.CANCELLED:
+                self.failed.emit(job, exc.user_message, exc.kind.value)
         except OcrError as exc:
             log.error("ocr failed: %s", exc)
-            self.failed.emit(str(exc), "ocr")
+            self._record_failure(job, t, started, "ocr")
+            if job == self._job:
+                self.failed.emit(job, str(exc), "ocr")
         except Exception:
             log.exception("unexpected error in worker")
-            self.failed.emit("Something went wrong. Details are in the log file.", "unexpected")
+            self._record_failure(job, t, started, "unexpected")
+            if job == self._job:
+                self.failed.emit(job, "Something went wrong. Details are in the log file.", "unexpected")
+
+    @staticmethod
+    def _record_failure(job: int, t: RunTimings, started: float, kind: str) -> None:
+        """Failed runs keep their numbers too (Diagnostics shows where the time went and what was counted)."""
+        t.outcome = "cancelled" if kind == "cancelled" else "error"
+        t.error_kind = kind
+        t.total_ms = (time.perf_counter() - started) * 1000.0
+        METRICS.record(t)
 
     @Slot(str)
     def _show_status(self, text: str) -> None:
@@ -311,42 +438,61 @@ class Controller(QObject):
 
     @Slot(object)
     def _show_result(self, payload) -> None:
-        result, geo = payload
-        self.busy = False
-        self.toast.hide()
-        t = result.timings
-        if result.message:
+        job, result, geo = payload
+        if job != self._job or not self.busy:
+            return                                           # stale result (cancelled / window changed): never shown
+        try:
+            self._finish_job()
+            t = result.timings
+            if result.message:
+                METRICS.record(t)
+                self._notify(result.message, 3500)
+                if not self._no_focus:
+                    winutil.restore_foreground_window(self._prev_hwnd)
+                return
+            sw = Stopwatch()
+            cfg = self.cfg
+            lay = layout(result.items, Rect(0, 0, geo.width(), geo.height()),
+                         LayoutSettings(mode=Mode(cfg.overlay_mode), font_scale=cfg.overlay_font_scale / 100.0), qt_measure,
+                         extra_obstacles=result.obstacles)
+            t.layout_ms = sw.lap_ms()
+            t.displayed, t.panel_items = len(lay.placed) + len(lay.panel), len(lay.panel)
+            hint = f"Click-through is on - press {cfg.hotkey_dismiss} to close" if cfg.click_through else ""
+            self.overlay = ResultOverlay(geo, lay, cfg, self._prev_hwnd, hint, no_focus=self._no_focus)
+            self.overlay.closed.connect(self._overlay_closed)
+            self.overlay.open()
+            self._watch.start()
+            t.overlay_ms = sw.lap_ms()
             METRICS.record(t)
-            self.toast.show_message(result.message, geo, 3000)
-            winutil.restore_foreground_window(self._prev_hwnd)
-            return
-        sw = Stopwatch()
-        cfg = self.cfg
-        lay = layout(result.items, Rect(0, 0, geo.width(), geo.height()),
-                     LayoutSettings(mode=Mode(cfg.overlay_mode), font_scale=cfg.overlay_font_scale / 100.0), qt_measure)
-        t.layout_ms = sw.lap_ms()
-        hint = f"Click-through is on - press {cfg.hotkey_dismiss} to close" if cfg.click_through else ""
-        self.overlay = ResultOverlay(geo, lay, cfg, self._prev_hwnd, hint)
-        self.overlay.closed.connect(self._overlay_closed)
-        self.overlay.open()
-        t.overlay_ms = sw.lap_ms()
-        METRICS.record(t)
-        log.info("done: blocks=%d translated=%d ocr=%.0fms translate=%.0fms total=%.0fms cache=%d/%d provider=%s retries=%d%s",
-                 t.blocks, t.translated_blocks, t.ocr_ms, t.translate_ms, t.total_ms, t.cache_hits,
-                 t.cache_hits + t.cache_misses, t.provider, t.retries, " fallback" if t.fallback_used else "")
-        for w in lay.warnings:
-            log.info("layout: %s", w)
+            log.info("done: outcome=%s lines=%d blocks=%d skipped=%d/%d sent=%d translated=%d kept=%d missing=%d suspect=%d "
+                     "displayed=%d ocr=%.0fms api=%.0fms retries=%d wait=%.0fms total=%.0fms cache=%d/%d provider=%s%s",
+                     t.outcome, t.lines_detected, t.blocks, t.skipped_target, t.skipped_non_linguistic, t.sent,
+                     t.translated_blocks, t.unchanged_kept, t.missing, t.suspect, t.displayed, t.ocr_ms, t.api_ms, t.retries,
+                     t.retry_wait_ms, t.total_ms, t.cache_hits, t.cache_hits + t.cache_misses, t.provider,
+                     " fallback" if t.fallback_used else "")
+            for w in lay.warnings:
+                log.info("layout: %s", w)
+            if result.warning:
+                self._notify(result.warning, 7000)
+        except Exception:
+            log.exception("could not show the result")
+            self._finish_job()
+            self._notify("Something went wrong. Details are in the log file.")
 
     @Slot()
     def _overlay_closed(self) -> None:
         self.overlay = None
+        if not self.busy:
+            self._watch.stop()
 
-    @Slot(str, str)
-    def _show_error(self, message: str, kind: str) -> None:
-        self.busy = False
-        self.toast.hide()
-        self._notify(message, 4000 if kind == ErrorKind.CANCELLED.value else 6000)
-        winutil.restore_foreground_window(self._prev_hwnd)
+    @Slot(int, str, str)
+    def _show_error(self, job: int, message: str, kind: str) -> None:
+        if job != self._job:
+            return                                           # error of a cancelled/superseded job
+        self._finish_job()
+        self._notify(message, 6000)
+        if not self._no_focus:
+            winutil.restore_foreground_window(self._prev_hwnd)
 
     def _maybe_unload_ocr(self) -> None:
         mins = self.cfg.idle_unload_minutes

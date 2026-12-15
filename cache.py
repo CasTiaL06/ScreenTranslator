@@ -21,6 +21,7 @@ class CacheEntry:
     translation: str
     needs_translation: bool
     source_language: str
+    source_text: str = ""
 
 
 class TranslationCache:

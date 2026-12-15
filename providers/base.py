@@ -15,6 +15,8 @@ class RequestItem:
     id: str
     text: str
     kind: str = "paragraph"
+    force: bool = False            # repair pass: the previous answer was unchanged / partial / too short
+    fix_spacing: bool = False      # OCR text looks like it lost its spaces; ask the provider to restore them
 
 
 @dataclass
@@ -25,12 +27,14 @@ class TranslatedItem:
     source_language: str = "und"
     from_cache: bool = False
     provider: str = ""
+    source_text: str = ""          # original text with spaces restored (only when requested)
 
 
 class Provider(ABC):
     name = "base"
     label = "Base"
     paid_possible = False          # may a billing-enabled account be charged? (never switched to automatically)
+    supports_force = False         # can an LLM-style repair request (force=True) improve a bad answer?
     local = False                  # text stays on this machine
     max_items = 40
     max_chars = 8000

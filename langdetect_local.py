@@ -85,7 +85,12 @@ _HEX = re.compile(r"^(?:0x)?[0-9a-f]{6,}$", re.IGNORECASE)
 _URLISH = re.compile(r"(?:https?://|www\.|[\w.+-]+@[\w-]+\.\w+|[A-Za-z]:\\|\\\\|/[\w.-]+/[\w.-]+|\.\w{2,4}$)")
 _CAMEL = re.compile(r"^(?:[a-z]+[A-Z][A-Za-z0-9]*|[A-Z][a-z]+[A-Z][A-Za-z0-9]*)$")
 _ALNUM_MIX = re.compile(r"^(?=.*[A-Za-z])(?=.*\d)[A-Za-z0-9\-_]{3,}$")
-_ACRONYM = re.compile(r"^[A-Z0-9]{2,5}$")
+# Only genuinely untranslatable acronyms are skipped. v0.2.0 skipped EVERY all-caps token of 2-5 letters,
+# which silently dropped game/UI labels such as PLAY, EXIT, SAVE, MENU, NEXT, OK.
+_KNOWN_ACRONYMS = frozenset(
+    "FPS HP MP XP GPU CPU RAM ROM USB HDMI SSD HDD FOV DLC UI HUD AI PC TV HD FHD UHD 4K VSYNC DPI LAN WAN VPN DNS IP "
+    "URL API SDK FAQ ID PIN GB MB KB TB RGB LED LCD OLED NPC PVP PVE RPG MMO MOBA CS GG AFK DPS HDR SSAO FSR DLSS "
+    "TCP UDP PING MS NAT SMS PDF ZIP EXE DLL ISO MP3 MP4 JPG PNG GIF".split())
 
 
 def normalize_code(code: str) -> str:
@@ -119,7 +124,7 @@ def looks_technical(text: str) -> bool:
     if "\n" in t or " " in t:
         return bool(_NUM_UNIT.match(t)) or bool(_URLISH.search(t))
     return bool(_NUM_UNIT.match(t) or _VERSION.match(t) or _HEX.match(t) or _URLISH.search(t)
-                or _CAMEL.match(t) or _ALNUM_MIX.match(t) or _ACRONYM.match(t))
+                or _CAMEL.match(t) or _ALNUM_MIX.match(t) or t in _KNOWN_ACRONYMS)
 
 
 def detect(text: str) -> Detection:
@@ -213,3 +218,57 @@ def classify(text: str, target_code: str) -> Verdict:
     if all(s == "skip" for s in states):
         return Verdict.NON_LINGUISTIC
     return Verdict.UNKNOWN
+
+
+# ---------------------------------------------------------------------------------------------------
+# Translation quality checks (used to catch untranslated / half-translated / truncated results)
+# ---------------------------------------------------------------------------------------------------
+_LONG_LETTER_RUN = re.compile(r"[^\W\d_]{18,}", re.UNICODE)
+
+
+def has_spaceless_token(text: str) -> bool:
+    """OCR sometimes drops the spaces of small text ('Allrequiredfileshave...'). A letter run this long is
+    almost never a real word (the exception, long compounds, is harmless: the provider just returns the text)."""
+    return bool(_LONG_LETTER_RUN.search(text))
+
+
+def foreign_ratio(text: str, target_code: str, window: int = 6) -> float:
+    """Fraction of 6-word windows that are reliably in another language than the target."""
+    words = text.split()
+    if len(words) < 4:
+        return 0.0
+    starts = list(range(0, max(1, len(words) - window + 1), 3))
+    if starts[-1] + window < len(words):
+        starts.append(len(words) - window)
+    bad = total = 0
+    for i in starts:
+        win = " ".join(words[i:i + window])
+        if len([w for w in win.split() if any(c.isalpha() for c in w)]) < 4:
+            continue
+        total += 1
+        if classify(win, target_code) is Verdict.TRANSLATE:
+            bad += 1
+    return bad / total if total else 0.0
+
+
+def suspect_translation(src: str, translated: str, target_code: str, needs_translation: bool = True) -> str | None:
+    """Return why a provider result looks wrong ('empty', 'unchanged', 'too_short', 'still_foreign') or None.
+
+    'unchanged' is only raised for text that is not obviously untranslatable (numbers, paths, acronyms...)."""
+    norm = lambda t: " ".join(t.lower().split())
+    if not translated.strip():
+        return "empty"
+    unchanged = norm(translated) == norm(src)
+    if unchanged or not needs_translation:
+        if looks_technical(src):
+            return None
+        verdict = classify(src, target_code)
+        if verdict in (Verdict.TARGET, Verdict.NON_LINGUISTIC):
+            return None
+        return "unchanged"
+    if len(src) >= 80 and len(translated) < 0.3 * len(src):
+        return "too_short"
+    if len(translated.split()) >= 8 and foreign_ratio(translated, target_code) >= 0.2 and \
+            classify(src, target_code) is not Verdict.MIXED:
+        return "still_foreign"
+    return None
