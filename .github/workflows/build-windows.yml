@@ -10,6 +10,7 @@ permissions:
 jobs:
   build:
     runs-on: windows-latest
+    timeout-minutes: 15            # a hung step can no longer burn hours
     steps:
       - uses: actions/checkout@v4
 
@@ -26,6 +27,7 @@ jobs:
           if ("${{ github.ref_name }}" -ne "v$v") { throw "Tag ${{ github.ref_name }} does not match version.py ($v)" }
 
       - name: Install Inno Setup
+        timeout-minutes: 5
         shell: pwsh
         run: |
           choco install innosetup --no-progress -y
@@ -34,6 +36,7 @@ jobs:
           Write-Host "ISCC: $iscc"
 
       - name: Build (tests, PyInstaller, self-test, portable zip, installer, installer smoke test)
+        timeout-minutes: 12
         shell: pwsh
         run: ./packaging/build_windows.ps1 -RequireInstaller -TestInstaller
 

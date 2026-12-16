@@ -2,7 +2,7 @@
 
 ## 0.2.1 — Bug fix & stability
 
-> Kaynak ve 210 otomatik test hazır (Linux sandbox). Windows, gerçek Qt, gerçek API ve GitHub Actions ile **çalıştırılmadı**;
+> Kaynak ve 216 otomatik test hazır (Linux sandbox: 215 çalışır, 1 Windows'a özgü test atlanır). Windows, gerçek Qt, gerçek API ve GitHub Actions ile **çalıştırılmadı**;
 > Setup/Portable paketleri bu ortamda üretilmedi. Ayrıntı ve kanıt düzeyleri: `BUGFIX_REPORT.md`.
 
 ### Fixed
@@ -16,6 +16,8 @@
 - Alt+Tab, pencere küçültme/kapatma ve ekran değişikliğinde eski overlay kapanır.
 - Smart Replace her zaman opak; başlık dolgusu metin yüksekliğiyle ölçeklenir; Floating Box en az %92 opak; Bilingual'da ayırıcı çizgi.
 - Diagnostics "Memory" Windows'ta n/a gösteriyordu (eksik ctypes prototipleri).
+- **CI saatlerce takılıyordu:** her paketleme aşaması (kurulum, self-test, kaldırma) artık kendi zaman sınırına sahip (120 sn; temizlik beklemesi 60 sn), süreç ağacı sonlandırılır, Inno `/LOG` çıktısı yazdırılır; job sınırı 15 dk. Sessiz kaldırma hiç soru sormaz ve ayarları/API anahtarını korur; normal kaldırmada onay penceresi durur (varsayılan Hayır, `MB_DEFBUTTON2`).
+- Windows'ta geçersiz HWND için `window_state` testi platforma göre ayrıldı (Linux: "ok", Windows: "gone").
 - **Setup üretilmiyordu:** PowerShell `$env:ProgramFiles(x86)` ayrıştırma hatası + hata vermeden "başarılı" bitme.
 
 ### Added

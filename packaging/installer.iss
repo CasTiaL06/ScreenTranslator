@@ -1,4 +1,4 @@
-; Inno Setup 6 script.  Compile with:  ISCC.exe /DAppVersion=0.2.0 packaging\installer.iss
+; Inno Setup 6 script.  Compile with:  ISCC.exe /DAppVersion=0.2.1 packaging\installer.iss
 #ifndef AppVersion
   #define AppVersion "0.2.1"
 #endif
@@ -41,13 +41,23 @@ Filename: "{app}\ScreenTranslator.exe"; Description: "Launch Screen Translator";
 
 [Code]
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
-var rc: Integer;
+var
+  rc: Integer;
+  purge: Boolean;
 begin
   if CurUninstallStep = usUninstall then
-    if MsgBox('Also remove your saved settings and the stored API key?', mbConfirmation, MB_YESNO or MB_DEFAULT2) = IDYES then
+  begin
+    // A silent / very silent uninstall (CI, scripted removal) must NEVER wait for a click and must keep the
+    // user's settings and API key. Only an interactive uninstall asks (default answer: No).
+    if UninstallSilent then
+      purge := False
+    else
+      purge := MsgBox('Also remove your saved settings and the stored API key?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
+    if purge then
     begin
       DelTree(ExpandConstant('{%USERPROFILE}\.screen_translator'), True, True, True);
       Exec('cmdkey.exe', '/delete:ScreenTranslator/gemini_api_key', '', SW_HIDE, ewWaitUntilTerminated, rc);
       Exec('cmdkey.exe', '/delete:ScreenTranslator/libretranslate_api_key', '', SW_HIDE, ewWaitUntilTerminated, rc);
     end;
+  end;
 end;

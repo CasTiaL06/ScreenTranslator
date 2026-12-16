@@ -3,7 +3,7 @@
 Windows için arka planda çalışan ekran çeviri aracı: **kısayol → ekran yakalama → yerel OCR → çeviri → şeffaf katman**.
 Arayüz dili İngilizcedir. Oyunlarda (Borderless Windowed), masaüstü uygulamalarında ve web sitelerinde kullanılır.
 
-> **Durum (v0.2.1):** Kaynak kod ve 210 otomatik test hazır. Windows'ta çalıştırma, gerçek Qt arayüzü, gerçek API ve Setup/Portable paketleri bu geliştirme ortamında **üretilemedi/test edilemedi**. Hata ayrıntıları ve kanıt düzeyleri: `BUGFIX_REPORT.md`; değişenler: `CHANGELOG.md`; test listesi: `MANUAL_TEST_CHECKLIST.md`.
+> **Durum (v0.2.1):** Kaynak kod ve 216 otomatik test hazır (Linux'ta 215 çalışır, 1 Windows'a özgü test atlanır). Windows'ta çalıştırma, gerçek Qt arayüzü, gerçek API ve Setup/Portable paketleri bu geliştirme ortamında **üretilemedi/test edilemedi**. Hata ayrıntıları ve kanıt düzeyleri: `BUGFIX_REPORT.md`; değişenler: `CHANGELOG.md`; test listesi: `MANUAL_TEST_CHECKLIST.md`.
 
 ## Kullanım (paketlenmiş sürüm)
 1. GitHub → **Releases → v0.2.1 → Assets** bölümünden `ScreenTranslator-v0.2.1-win-x64-Setup.exe` ile kurun **veya** `ScreenTranslator-v0.2.1-win-x64-Portable.zip` dosyasını açıp `ScreenTranslator.exe` çalıştırın. Python gerekmez. Doğrulama için `SHA256SUMS.txt`.

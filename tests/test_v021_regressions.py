@@ -3,6 +3,7 @@ import inspect
 import pathlib
 import random
 import re
+import sys
 import unittest
 
 import metrics
@@ -455,9 +456,24 @@ class WindowLogicTests(unittest.TestCase):
         self.assertFalse(winutil.rect_covers_monitor((-1900, 30, -100, 900), mon))
         self.assertTrue(winutil.rect_covers_monitor((0, 0, 1280, 960), (0, 0, 1280, 960)))   # 4:3 mode on its own monitor
 
-    def test_windows_only_helpers_are_safe_elsewhere(self):
-        self.assertFalse(winutil.is_fullscreen_window(123))
-        self.assertEqual(winutil.window_state(123), "ok")
+    # 123 is odd: window handles are always even, so it can never be a valid HWND on any Windows version.
+    INVALID_HWND = 123
+
+    @unittest.skipIf(sys.platform == "win32", "Linux/macOS fallback: the Win32 API does not exist here")
+    def test_windows_only_helpers_fall_back_safely_on_other_platforms(self):
+        self.assertFalse(winutil.is_fullscreen_window(self.INVALID_HWND))
+        self.assertEqual(winutil.window_state(self.INVALID_HWND), "ok")      # cannot be determined -> assume fine
+        self.assertEqual(winutil.get_window_pid(self.INVALID_HWND), 0)
+        self.assertFalse(winutil.is_own_window(self.INVALID_HWND))
+        self.assertFalse(winutil.is_own_window(0))
+
+    @unittest.skipUnless(sys.platform == "win32", "real Win32 behaviour: only meaningful on Windows")
+    def test_windows_helpers_report_an_invalid_handle_as_gone(self):
+        self.assertEqual(winutil.window_state(self.INVALID_HWND), "gone")    # IsWindow() is false for a bogus HWND
+        self.assertEqual(winutil.window_state(0), "ok")                      # 0 = "no source window": watcher stays passive
+        self.assertFalse(winutil.is_fullscreen_window(self.INVALID_HWND))
+        self.assertEqual(winutil.get_window_pid(self.INVALID_HWND), 0)
+        self.assertFalse(winutil.is_own_window(self.INVALID_HWND))
         self.assertFalse(winutil.is_own_window(0))
 
     def test_memory_query_uses_explicit_prototypes_and_works_on_this_os(self):
@@ -510,6 +526,55 @@ class PackagingTests(unittest.TestCase):
         for pat in ("Setup.exe", "Portable.zip", "SHA256SUMS.txt"):
             self.assertIn(pat, tail)
         self.assertIn("startsWith(github.ref, 'refs/tags/v')", self.wf)
+
+    @staticmethod
+    def _code(text):
+        return "\n".join(l for l in text.splitlines() if not l.strip().startswith(("#", ";")))
+
+    def test_silent_uninstall_never_prompts_and_keeps_user_data(self):
+        code = self._code(self.iss)
+        self.assertIn("UninstallSilent", code)
+        self.assertRegex(code, r"if UninstallSilent then\s+purge := False")          # silent: no prompt, nothing deleted
+        self.assertIn("MB_YESNO or MB_DEFBUTTON2", code)                              # interactive prompt stays, default = No
+        self.assertNotIn("MB_DEFAULT2", code)
+        self.assertEqual(code.count("MsgBox("), 1)
+        self.assertLess(code.index("UninstallSilent"), code.index("MsgBox("))        # the silent check comes first
+
+    def test_every_packaging_stage_has_a_timeout_and_a_log(self):
+        code = self._code(self.ps1)
+        self.assertNotRegex(code, r"Start-Process[^\n]*-Wait")                       # -Wait has no time limit
+        self.assertIn("WaitForExit($TimeoutSec * 1000)", code)
+        self.assertIn("taskkill.exe /PID", code)                                      # whole process tree is killed
+        for stage in ("install", "selftest", "uninstall", "uninstall_cleanup"):
+            self.assertRegex(code, rf"{stage}\s*=\s*\d+")
+        self.assertIn('/LOG=`"$InLog`"', code)                                        # Inno writes an install log ...
+        self.assertIn('/LOG=`"$UnLog`"', code)                                        # ... and an uninstall log
+        self.assertIn("Show-Log", code)
+        self.assertIn("::error title=", code)                                         # readable annotation in the Actions UI
+
+    def test_uninstall_waits_for_the_temporary_uninstaller_copy(self):
+        code = self._code(self.ps1)
+        self.assertIn("/VERYSILENT", code)
+        self.assertIn("/SUPPRESSMSGBOXES", code)
+        self.assertRegex(code, r"Test-Path \"\$Dir\\ScreenTranslator\.exe\"")
+        self.assertIn("did not remove the application", code)
+
+    def test_install_and_uninstall_smoke_test_is_still_enabled_in_ci(self):
+        self.assertIn("-TestInstaller", self.wf)
+        self.assertIn("silent install / self-test / uninstall", self.ps1)
+        self.assertIn('Invoke-SelfTest "$Dir\\ScreenTranslator.exe"', self._code(self.ps1))
+
+    def test_workflow_job_and_steps_have_timeouts(self):
+        self.assertRegex(self.wf, r"(?m)^    timeout-minutes: 15\b")
+        self.assertRegex(self.wf, r"(?m)^        timeout-minutes: 12\b")
+        try:
+            import yaml
+        except ImportError:
+            return
+        job = yaml.safe_load(self.wf)["jobs"]["build"]
+        self.assertEqual(job["timeout-minutes"], 15)
+        explicit = sorted(s["timeout-minutes"] for s in job["steps"] if "timeout-minutes" in s)
+        self.assertEqual(explicit, [5, 12])                                           # Inno install + the build step
 
     def test_workflow_is_valid_yaml(self):
         try:

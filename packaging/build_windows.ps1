@@ -13,6 +13,51 @@ $Version = (Select-String -Path "version.py" -Pattern '__version__ = "(.+)"').Ma
 Write-Host "== Screen Translator $Version =="
 if ($ExpectedTag -ne "" -and $ExpectedTag -ne "v$Version") { throw "Tag '$ExpectedTag' does not match version.py ($Version)" }
 
+
+# ---- bounded process helpers -------------------------------------------------------------------------------
+# v0.2.1 CI hung for 5 h in the uninstall step because every stage used `Start-Process -Wait` (no time limit).
+# Each stage below has its own timeout, kills the whole process tree on timeout and prints the Inno log.
+$StageTimeoutSec = @{ install = 120; selftest = 120; uninstall = 120; uninstall_cleanup = 60 }
+
+function Show-Log([string]$LogFile) {
+    if ($LogFile -and (Test-Path $LogFile)) {
+        Write-Host "---- last lines of $LogFile ----"
+        Get-Content $LogFile -Tail 60 | ForEach-Object { Write-Host $_ }
+        Write-Host "---- end of log ----"
+    }
+}
+
+function Stop-Tree([int]$ProcId) { & taskkill.exe /PID $ProcId /T /F 2>&1 | Out-Null }
+
+function Invoke-Stage([string]$Name, [string]$File, [string[]]$Arguments, [int]$TimeoutSec, [string]$LogFile = "") {
+    Write-Host "[$Name] start (timeout ${TimeoutSec}s): $File $($Arguments -join ' ')"
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+    $p = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru
+    $null = $p.Handle                                   # keep the handle so ExitCode is readable after WaitForExit
+    if (-not $p.WaitForExit($TimeoutSec * 1000)) {
+        Write-Host "::error title=Stage '$Name' timed out::no exit after ${TimeoutSec}s - killing the process tree"
+        Get-Process | Where-Object { $_.Id -eq $p.Id -or $_.ProcessName -like "unins*" -or $_.ProcessName -like "ScreenTranslator*" } |
+            ForEach-Object { Write-Host "  still running: $($_.ProcessName) (pid $($_.Id))" }
+        Stop-Tree $p.Id
+        Show-Log $LogFile
+        throw "[$Name] timed out after ${TimeoutSec}s"
+    }
+    Write-Host "[$Name] exited with code $($p.ExitCode) after $([int]$sw.Elapsed.TotalSeconds)s"
+    if ($p.ExitCode -ne 0) { Show-Log $LogFile }
+    return $p.ExitCode
+}
+
+function Invoke-SelfTest([string]$Exe, [string]$Stage = "selftest") {
+    $env:SCREEN_TRANSLATOR_HOME = Join-Path $env:TEMP ("st-selftest-" + [guid]::NewGuid().ToString("N"))
+    try { $code = Invoke-Stage $Stage $Exe @("--self-test") $StageTimeoutSec.selftest }
+    finally {
+        $report = Join-Path $env:SCREEN_TRANSLATOR_HOME "selftest.txt"
+        if (Test-Path $report) { Get-Content $report }
+        Remove-Item Env:\SCREEN_TRANSLATOR_HOME -ErrorAction SilentlyContinue
+    }
+    if ($code -ne 0) { throw "[$Stage] self-test failed (exit code $code) for $Exe" }
+}
+
 if (-not (Test-Path ".venv")) { py -3.12 -m venv .venv }
 $Py = Join-Path $Root ".venv\Scripts\python.exe"
 & $Py -m pip install --upgrade pip
@@ -34,14 +79,6 @@ $App = "dist\ScreenTranslator"
 if (-not (Test-Path "$App\ScreenTranslator.exe")) { throw "ScreenTranslator.exe was not produced" }
 if (@(Get-ChildItem -Recurse -Filter *.onnx $App).Count -lt 2) { throw "OCR models are missing from the build" }
 
-function Invoke-SelfTest([string]$Exe) {
-    $env:SCREEN_TRANSLATOR_HOME = Join-Path $env:TEMP ("st-selftest-" + [guid]::NewGuid().ToString("N"))
-    $p = Start-Process -FilePath $Exe -ArgumentList "--self-test" -PassThru -Wait
-    $report = Join-Path $env:SCREEN_TRANSLATOR_HOME "selftest.txt"
-    if (Test-Path $report) { Get-Content $report }
-    Remove-Item Env:\SCREEN_TRANSLATOR_HOME
-    if ($p.ExitCode -ne 0) { throw "self-test failed for $Exe" }
-}
 Write-Host "== self-test of the packaged exe =="
 Invoke-SelfTest "$App\ScreenTranslator.exe"
 
@@ -78,13 +115,32 @@ if ($RequireInstaller -and -not (Test-Path $Setup)) { throw "Setup exe was not p
 
 if ($TestInstaller -and (Test-Path $Setup)) {
     Write-Host "== silent install / self-test / uninstall =="
-    $Dir = Join-Path $env:TEMP ("st-install-" + [guid]::NewGuid().ToString("N"))
-    $i = Start-Process -FilePath $Setup -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$Dir`"" -PassThru -Wait
-    if ($i.ExitCode -ne 0) { throw "silent install failed ($($i.ExitCode))" }
-    if (-not (Test-Path "$Dir\ScreenTranslator.exe")) { throw "installed exe missing in $Dir" }
-    Invoke-SelfTest "$Dir\ScreenTranslator.exe"
-    $u = Start-Process -FilePath "$Dir\unins000.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -PassThru -Wait
-    if ($u.ExitCode -ne 0) { throw "silent uninstall failed ($($u.ExitCode))" }
+    $id = [guid]::NewGuid().ToString("N")
+    $Dir = Join-Path $env:TEMP "st-install-$id"
+    $InLog = Join-Path $env:TEMP "st-install-$id.log"
+    $UnLog = Join-Path $env:TEMP "st-uninstall-$id.log"
+
+    $code = Invoke-Stage "install" $Setup @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/DIR=`"$Dir`"", "/LOG=`"$InLog`"") $StageTimeoutSec.install $InLog
+    if ($code -ne 0) { throw "[install] silent install failed (exit code $code)" }
+    if (-not (Test-Path "$Dir\ScreenTranslator.exe")) { Show-Log $InLog; throw "[install] ScreenTranslator.exe missing in $Dir" }
+
+    Invoke-SelfTest "$Dir\ScreenTranslator.exe" "selftest-installed"
+
+    # The uninstaller must not wait for input: /VERYSILENT + /SUPPRESSMSGBOXES, and installer.iss skips the
+    # "remove settings?" question (and keeps settings + API key) whenever the uninstall is silent.
+    $code = Invoke-Stage "uninstall" "$Dir\unins000.exe" @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=`"$UnLog`"") $StageTimeoutSec.uninstall $UnLog
+    if ($code -ne 0) { throw "[uninstall] silent uninstall failed (exit code $code)" }
+    # Inno finishes the removal in a temporary copy of the uninstaller after the first process has exited.
+    $deadline = (Get-Date).AddSeconds($StageTimeoutSec.uninstall_cleanup)
+    while ((Test-Path "$Dir\ScreenTranslator.exe") -and ((Get-Date) -lt $deadline)) { Start-Sleep -Milliseconds 500 }
+    if (Test-Path "$Dir\ScreenTranslator.exe") {
+        Write-Host "::error title=Uninstall did not finish::files are still present after $($StageTimeoutSec.uninstall_cleanup)s"
+        Get-Process | Where-Object { $_.ProcessName -like "unins*" -or $_.ProcessName -like "_unin*" } |
+            ForEach-Object { Write-Host "  still running: $($_.ProcessName) (pid $($_.Id))"; Stop-Tree $_.Id }
+        Show-Log $UnLog
+        throw "[uninstall] the uninstaller did not remove the application within $($StageTimeoutSec.uninstall_cleanup)s"
+    }
+    Write-Host "[uninstall] application files removed"
 }
 
 $assets = @($Zip)

@@ -3,7 +3,7 @@
 Kanıt düzeyleri: **[KANITLI]** bu ortamda çalıştırılarak/ölçülerek gösterildi · **[KOD]** kaynak kod okunarak belirlendi, çalışma zamanında doğrulanmadı ·
 **[VARSAYIM]** olası neden; kanıtlanmadı, düzeltme/ölçüm eklendi. Test ortamı: Linux, Python 3.12, **PySide6 ve Windows yok**.
 
-**Sayılar:** 210 otomatik test geçti (v0.2.0'daki 154 + 56 yeni). Windows/gerçek Qt/gerçek API/gerçek GitHub Actions ile **hiçbir şey çalıştırılmadı**.
+**Sayılar:** 216 otomatik test (Linux: 215 geçti, 1 Windows'a özgü test atlandı; v0.2.0'daki 154 + 62 yeni). Windows/gerçek Qt/gerçek API/gerçek GitHub Actions ile **hiçbir şey çalıştırılmadı**.
 
 ---
 ## 1. Eksik / tutarsız çeviri (P0)
