@@ -531,14 +531,53 @@ class PackagingTests(unittest.TestCase):
     def _code(text):
         return "\n".join(l for l in text.splitlines() if not l.strip().startswith(("#", ";")))
 
+    @staticmethod
+    def _pascal_code(text):
+        """The [Code] section of an Inno script without comments (// , { } , (* *)) and with string literals blanked,
+        so that only real code is inspected. (A plain substring count also counted MsgBox( inside comments.)"""
+        body = text[text.lower().index("[code]") + 6:]
+        out, i, n = [], 0, len(body)
+        while i < n:
+            c = body[i]
+            if c == "'":
+                j = i + 1
+                while j < n:
+                    if body[j] == "'":
+                        if j + 1 < n and body[j + 1] == "'":
+                            j += 2
+                            continue
+                        break
+                    j += 1
+                out.append("''")
+                i = j + 1
+            elif body.startswith("//", i):
+                while i < n and body[i] != "\n":
+                    i += 1
+            elif c == "{":
+                j = body.find("}", i)
+                i = n if j < 0 else j + 1
+            elif body.startswith("(*", i):
+                j = body.find("*)", i)
+                i = n if j < 0 else j + 2
+            else:
+                out.append(c)
+                i += 1
+        return "".join(out)
+
     def test_silent_uninstall_never_prompts_and_keeps_user_data(self):
-        code = self._code(self.iss)
-        self.assertIn("UninstallSilent", code)
-        self.assertRegex(code, r"if UninstallSilent then\s+purge := False")          # silent: no prompt, nothing deleted
-        self.assertIn("MB_YESNO or MB_DEFBUTTON2", code)                              # interactive prompt stays, default = No
+        code = self._pascal_code(self.iss)
+        calls = [l.strip() for l in code.splitlines() if re.search(r"msgbox\s*\(", l, re.I)]
+        self.assertEqual(len(calls), 1, f"installer.iss [Code] must contain exactly ONE message-box call; found {len(calls)}: {calls}")
+        self.assertEqual(len(re.findall(r"procedure\s+CurUninstallStepChanged", code, re.I)), 1,
+                         "CurUninstallStepChanged is defined more than once (duplicated merge?)")
+        self.assertNotRegex(code, re.compile(r"function\s+InitializeUninstall", re.I))      # no second place that could prompt
+        # the only MsgBox is the ELSE branch of the silent check; silent mode sets purge := False and asks nothing
+        self.assertRegex(code, re.compile(r"if\s+UninstallSilent\s+then\s+purge\s*:=\s*False\s+else\s+purge\s*:=\s*MsgBox\s*\(", re.I))
+        self.assertRegex(code, re.compile(r"MB_YESNO\s+or\s+MB_DEFBUTTON2", re.I))           # interactive prompt: default answer No
         self.assertNotIn("MB_DEFAULT2", code)
-        self.assertEqual(code.count("MsgBox("), 1)
-        self.assertLess(code.index("UninstallSilent"), code.index("MsgBox("))        # the silent check comes first
+        low = code.lower()
+        self.assertEqual(low.count("deltree"), 1)
+        self.assertGreater(low.index("deltree"), low.index("if purge then"))                   # user data is only deleted when purge
 
     def test_every_packaging_stage_has_a_timeout_and_a_log(self):
         code = self._code(self.ps1)
@@ -575,6 +614,33 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(job["timeout-minutes"], 15)
         explicit = sorted(s["timeout-minutes"] for s in job["steps"] if "timeout-minutes" in s)
         self.assertEqual(explicit, [5, 12])                                           # Inno install + the build step
+
+    def test_workflow_runs_on_main_commits_manual_runs_and_version_tags(self):
+        self.assertRegex(self.wf, r'(?m)^    branches: \["main"\]')
+        self.assertRegex(self.wf, r'(?m)^    tags: \["v\*"\]')
+        self.assertRegex(self.wf, r"(?m)^  workflow_dispatch:")
+        self.assertIn("cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}", self.wf)   # releases never cancelled
+        try:
+            import yaml
+        except ImportError:
+            return
+        doc = yaml.safe_load(self.wf)
+        triggers = doc.get("on", doc.get(True))                         # PyYAML reads the key `on` as boolean True
+        self.assertEqual(triggers["push"]["branches"], ["main"])
+        self.assertEqual(triggers["push"]["tags"], ["v*"])
+        self.assertIn("workflow_dispatch", triggers)
+        release = [s for s in doc["jobs"]["build"]["steps"] if "action-gh-release" in str(s.get("uses", ""))]
+        self.assertEqual(len(release), 1)
+        self.assertEqual(release[0]["if"], "startsWith(github.ref, 'refs/tags/v')")                 # only tags publish a release
+
+    def test_taskkill_failure_cannot_hide_a_timeout(self):
+        code = self._code(self.ps1)
+        self.assertRegex(code, r"function Stop-Tree[\s\S]{0,300}try \{[^}]*taskkill\.exe[^}]*\}\s*catch")
+
+    def test_packaging_files_are_ascii_only(self):
+        for rel in ("packaging/build_windows.ps1", "packaging/installer.iss", ".github/workflows/build-windows.yml"):
+            data = (ROOT / rel).read_bytes()
+            self.assertEqual([b for b in data if b > 127], [], f"{rel}: non-ASCII bytes break Windows PowerShell 5.1 / Inno without BOM")
 
     def test_workflow_is_valid_yaml(self):
         try:

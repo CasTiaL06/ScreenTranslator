@@ -46,7 +46,6 @@ var
   purge: Boolean;
 begin
   if CurUninstallStep = usUninstall then
-<<<<<<< HEAD
   begin
     // A silent / very silent uninstall (CI, scripted removal) must NEVER wait for a click and must keep the
     // user's settings and API key. Only an interactive uninstall asks (default answer: No).
@@ -55,9 +54,6 @@ begin
     else
       purge := MsgBox('Also remove your saved settings and the stored API key?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES;
     if purge then
-=======
-    if MsgBox('Also remove your saved settings and the stored API key?', mbConfirmation, MB_YESNO or MB_DEFBUTTON2) = IDYES then
->>>>>>> 7b14e79eff80aefc71a3df42d143a88a40e71e43
     begin
       DelTree(ExpandConstant('{%USERPROFILE}\.screen_translator'), True, True, True);
       Exec('cmdkey.exe', '/delete:ScreenTranslator/gemini_api_key', '', SW_HIDE, ewWaitUntilTerminated, rc);

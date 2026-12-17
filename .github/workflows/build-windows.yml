@@ -2,8 +2,12 @@ name: build-windows
 on:
   workflow_dispatch:
   push:
-    branches: ["main"]
-    tags: ["v*"]
+    branches: ["main"]     # every commit on main builds, tests and packages
+    tags: ["v*"]           # a v* tag additionally publishes the GitHub Release
+
+concurrency:
+  group: build-windows-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}   # a release build is never cancelled
 
 permissions:
   contents: write          # needed to attach release assets

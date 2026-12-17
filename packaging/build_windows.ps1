@@ -27,7 +27,12 @@ function Show-Log([string]$LogFile) {
     }
 }
 
-function Stop-Tree([int]$ProcId) { & taskkill.exe /PID $ProcId /T /F 2>&1 | Out-Null }
+function Stop-Tree([int]$ProcId) {
+    # taskkill writes to stderr when the process is already gone; with $ErrorActionPreference = "Stop" that would
+    # raise inside the timeout handler and hide the real error, so it is handled locally.
+    try { $ErrorActionPreference = "Continue"; & taskkill.exe /PID $ProcId /T /F *> $null }
+    catch { Write-Host "taskkill: $($_.Exception.Message)" }
+}
 
 function Invoke-Stage([string]$Name, [string]$File, [string[]]$Arguments, [int]$TimeoutSec, [string]$LogFile = "") {
     Write-Host "[$Name] start (timeout ${TimeoutSec}s): $File $($Arguments -join ' ')"

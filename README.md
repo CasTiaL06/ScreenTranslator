@@ -3,7 +3,7 @@
 Windows için arka planda çalışan ekran çeviri aracı: **kısayol → ekran yakalama → yerel OCR → çeviri → şeffaf katman**.
 Arayüz dili İngilizcedir. Oyunlarda (Borderless Windowed), masaüstü uygulamalarında ve web sitelerinde kullanılır.
 
-> **Durum (v0.2.1):** Kaynak kod ve 216 otomatik test hazır (Linux'ta 215 çalışır, 1 Windows'a özgü test atlanır). Windows'ta çalıştırma, gerçek Qt arayüzü, gerçek API ve Setup/Portable paketleri bu geliştirme ortamında **üretilemedi/test edilemedi**. Hata ayrıntıları ve kanıt düzeyleri: `BUGFIX_REPORT.md`; değişenler: `CHANGELOG.md`; test listesi: `MANUAL_TEST_CHECKLIST.md`.
+> **Durum (v0.2.1):** Kaynak kod ve 219 otomatik test hazır (Linux'ta 218 çalışır, 1 Windows'a özgü test atlanır; Windows'ta gerçek Qt kurulu olduğundan sahte-Qt testleri atlanır). Windows'ta çalıştırma, gerçek Qt arayüzü, gerçek API ve Setup/Portable paketleri bu geliştirme ortamında **üretilemedi/test edilemedi**. Hata ayrıntıları ve kanıt düzeyleri: `BUGFIX_REPORT.md`; değişenler: `CHANGELOG.md`; test listesi: `MANUAL_TEST_CHECKLIST.md`.
 
 ## Kullanım (paketlenmiş sürüm)
 1. GitHub → **Releases → v0.2.1 → Assets** bölümünden `ScreenTranslator-v0.2.1-win-x64-Setup.exe` ile kurun **veya** `ScreenTranslator-v0.2.1-win-x64-Portable.zip` dosyasını açıp `ScreenTranslator.exe` çalıştırın. Python gerekmez. Doğrulama için `SHA256SUMS.txt`.
@@ -25,7 +25,7 @@ powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1
 ```
 Betik: venv → bağımlılıklar → testler → PyInstaller (one-folder) → paketlenmiş exe `--self-test` → Portable zip → Inno Setup → `dist\SHA256SUMS.txt`. `-RequireInstaller` ile Setup üretilemezse **hata verir** (CI her zaman bunu kullanır); `-TestInstaller` Setup'ı sessizce kurup self-test'i çalıştırır ve kaldırır.
 
-**Sürüm yayınlama:** `version.py` içindeki sürümü güncelleyin, sonra `git tag v0.2.1 && git push origin v0.2.1`. `.github/workflows/build-windows.yml` etiketle çalışır; etiket sürümle uyuşmazsa veya Setup/Portable/SHA256SUMS üretilemezse **başarısız olur**, başarılıysa üçünü otomatik olarak Release'e ekler. (Workflow henüz hiç çalıştırılmadı.) Elle denemek için Actions → *build-windows* → *Run workflow* (yalnızca artifact yükler).
+**Sürüm yayınlama:** `version.py` içindeki sürümü güncelleyin, sonra `git tag v0.2.1 && git push origin v0.2.1`. `.github/workflows/build-windows.yml` **`main` dalına yapılan her commit'te**, elle (*Run workflow*) ve `v*` etiketinde çalışır; her çalıştırma testleri, PyInstaller'ı, Portable/Setup paketlerini ve Setup kur/kaldır testini yapıp artifact yükler. Release'e dosya yalnızca `v*` etiketinde eklenir. Etiket sürümle uyuşmazsa veya Setup/Portable/SHA256SUMS üretilemezse **başarısız olur**, başarılıysa üçünü otomatik olarak Release'e ekler. (Windows'ta tam bir yeşil çalıştırma henüz doğrulanmadı.)
 
 ## Kaynaktan çalıştırma
 ```powershell

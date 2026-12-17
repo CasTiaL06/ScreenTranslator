@@ -3,7 +3,7 @@
 Kanıt düzeyleri: **[KANITLI]** bu ortamda çalıştırılarak/ölçülerek gösterildi · **[KOD]** kaynak kod okunarak belirlendi, çalışma zamanında doğrulanmadı ·
 **[VARSAYIM]** olası neden; kanıtlanmadı, düzeltme/ölçüm eklendi. Test ortamı: Linux, Python 3.12, **PySide6 ve Windows yok**.
 
-**Sayılar:** 216 otomatik test (Linux: 215 geçti, 1 Windows'a özgü test atlandı; v0.2.0'daki 154 + 62 yeni). Windows/gerçek Qt/gerçek API/gerçek GitHub Actions ile **hiçbir şey çalıştırılmadı**.
+**Sayılar:** 219 otomatik test (Linux: 218 geçti, 1 Windows'a özgü test atlandı; v0.2.0'daki 154 + 65 yeni). Windows/gerçek Qt/gerçek API/gerçek GitHub Actions ile **hiçbir şey çalıştırılmadı**.
 
 ---
 ## 1. Eksik / tutarsız çeviri (P0)
@@ -97,3 +97,10 @@ Mevcut 154 test değişmeden geçiyor; ayarlar sayfası, kısayollar, iptal, kop
 
 ## 12. Çalıştırılamayan testler
 Windows'ta: kısayol kaydı, ön plan penceresi yoklama, tam ekran tespiti, Credential Manager, bellek sorgusu, PyInstaller/Inno/GitHub Actions. Gerçek Qt'de: tüm çizim, odaksız pencere bayrakları, tekerlek olayı, ayarlar penceresi. Gerçek API ile: model davranışı, onarım turunun etkisi. `tests/test_qt_smoke.py` içindeki 8 test sahte Qt (`tests/qt_stub.py`) üzerinde çalışır; bunlar Python mantığını sınar, Qt davranışını kanıtlamaz.
+
+## 13. CI turu: `test_silent_uninstall_never_prompts_and_keeps_user_data` (AssertionError 2 != 1)
+- **Kanıtlanan:** Gönderdiğim `installer.iss` içinde `MsgBox` tam **1** kez geçiyor (tüm yazım biçimleri aranarak doğrulandı) ve test Linux'ta ve açılmış zip kopyasında geçiyor. Windows CI'ın gördüğü dosyada 2 çağrı var; yani GitHub'daki `installer.iss`, zip'teki dosyayla **aynı değil**.
+- **Doğrulanamayan:** GitHub deposunun alt sayfalarına/dosyalarına erişemedim (yalnızca depo ana sayfası okunabildi), bu yüzden fazladan çağrının nerede olduğunu **göremedim**. Olası nedenler (hepsi **[VARSAYIM]**): elle birleştirmede `CurUninstallStepChanged` prosedürünün çift kalması, eski `MsgBox`'ın kalması veya yorumda `MsgBox(` yazması. Depoda ayrıca zip'te olmayan kök `FAZ_01_REPORT.md` ve `.gitattributes` görünüyor: depo, zip'in birebir kopyası değil.
+- **Test zayıflığı [KANITLI]:** Eski test yalnızca `#`/`;` yorum satırlarını eliyordu; Pascal `//`, `{ }`, `(* *)` yorumlarını ve büyük/küçük harf farkını bilmiyordu. Yani yorumdaki `MsgBox(` da sayılıyordu. Beklenen değer (1) **değiştirilmedi**; test artık yalnızca gerçek kodu inceliyor (`_pascal_code`), hata mesajı bulunan çağrıları listeliyor ve ek olarak şunları doğruluyor: tek `CurUninstallStepChanged`, `InitializeUninstall` yok, tek çağrı `if UninstallSilent then purge := False else purge := MsgBox(` kalıbının `else` dalında, `DelTree` yalnızca `if purge` sonrasında. Sahte bozuk dosyalarla denendi: yorum sayılmıyor; çift prosedür, ek `MsgBox` ve kaldırılmış sessiz kontrol yakalanıyor.
+- **Sonuç:** Zip'teki `installer.iss` (tek çağrı, sessizde soru yok, veri korunur) depodakinin yerine geçtiğinde test geçmelidir. Depodaki dosya zip ile değiştirilmezse aynı hata sürer; bu bir test hatası değil gerçek bir yinelenen çağrıdır. **Windows'ta doğrulanmadı.**
+- **Diğer CI/paketleme incelemesi:** `Stop-Tree` içindeki `taskkill` stderr çıktısı `$ErrorActionPreference="Stop"` altında istisna üretip asıl zaman aşımı hatasını gizleyebilirdi (düzeltildi); paketleme dosyalarında ASCII dışı bayt yok (testle korunuyor); iş akışı `main` her commit'inde, elle ve `v*` etiketinde çalışır, Release yalnızca etikette. Windows CI'da gerçek Qt kurulu olduğundan 8 sahte-Qt testi + 1 Linux'a özgü test = **9 atlanan test beklenen davranıştır**.
