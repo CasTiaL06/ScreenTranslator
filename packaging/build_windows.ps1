@@ -1,17 +1,18 @@
 # Builds the Portable zip and the Setup exe, verifies both, writes SHA256SUMS.txt.  Windows 10/11 x64.
-#   powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 [-RequireInstaller] [-TestInstaller] [-ExpectedTag v0.2.1]
+#   powershell -ExecutionPolicy Bypass -File packaging\build_windows.ps1 [-RequireInstaller] [-TestInstaller] [-Version 0.2.2]
 # -RequireInstaller : fail (non-zero exit) when the Setup exe could not be produced. CI always uses it.
 # -TestInstaller    : silently install the Setup exe into a temp folder, run --self-test from there, uninstall.
+# -Version          : release version for the app, the installer and the file names (CI passes the Git tag, e.g. v0.2.2).
+#                     It is NOT compared with version.py; it is stamped into the working copy of version.py after the tests.
+#                     Without it the version in version.py is used.
 # v0.2.0 bug: the Inno Setup lookup used "$env:ProgramFiles(x86)\...", which PowerShell parses as $env:ProgramFiles
 # followed by the literal text "(x86)". The path never existed, the Setup step was silently skipped with a warning
 # and the build still reported success. The braced form ${env:ProgramFiles(x86)} below is the fix.
-param([switch]$RequireInstaller, [switch]$TestInstaller, [string]$ExpectedTag = "")
+param([switch]$RequireInstaller, [switch]$TestInstaller, [string]$Version = "")
 $ErrorActionPreference = "Stop"
 $Root = Split-Path -Parent $PSScriptRoot
 Set-Location $Root
-$Version = (Select-String -Path "version.py" -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
-Write-Host "== Screen Translator $Version =="
-if ($ExpectedTag -ne "" -and $ExpectedTag -ne "v$Version") { throw "Tag '$ExpectedTag' does not match version.py ($Version)" }
+$SourceVersion = (Select-String -Path "version.py" -Pattern '__version__ = "(.+)"').Matches[0].Groups[1].Value
 
 
 # ---- bounded process helpers -------------------------------------------------------------------------------
@@ -52,19 +53,27 @@ function Invoke-Stage([string]$Name, [string]$File, [string[]]$Arguments, [int]$
     return $p.ExitCode
 }
 
-function Invoke-SelfTest([string]$Exe, [string]$Stage = "selftest") {
+function Invoke-SelfTest([string]$Exe, [string]$Stage = "selftest", [string]$ExpectVersion = "") {
     $env:SCREEN_TRANSLATOR_HOME = Join-Path $env:TEMP ("st-selftest-" + [guid]::NewGuid().ToString("N"))
     try { $code = Invoke-Stage $Stage $Exe @("--self-test") $StageTimeoutSec.selftest }
     finally {
         $report = Join-Path $env:SCREEN_TRANSLATOR_HOME "selftest.txt"
-        if (Test-Path $report) { Get-Content $report }
+        $reportText = ""
+        if (Test-Path $report) { $reportText = Get-Content $report -Raw; Write-Host $reportText }
         Remove-Item Env:\SCREEN_TRANSLATOR_HOME -ErrorAction SilentlyContinue
     }
     if ($code -ne 0) { throw "[$Stage] self-test failed (exit code $code) for $Exe" }
+    if ($ExpectVersion -ne "" -and $reportText -notmatch [regex]::Escape("Screen Translator $ExpectVersion self-test")) {
+        throw "[$Stage] the executable does not report version $ExpectVersion (see self-test output above)"
+    }
 }
 
 if (-not (Test-Path ".venv")) { py -3.12 -m venv .venv }
 $Py = Join-Path $Root ".venv\Scripts\python.exe"
+if ($Version -eq "") { $Version = $SourceVersion }
+$Version = (& $Py tools\stamp_version.py --normalize $Version | Out-String).Trim()     # strips a leading v, validates file-name safety
+if ($LASTEXITCODE -ne 0 -or $Version -eq "") { throw "Invalid release version" }
+Write-Host "== Screen Translator $Version (version.py in the repository: $SourceVersion) =="
 & $Py -m pip install --upgrade pip
 & $Py -m pip install -r requirements-dev.txt
 if ($LASTEXITCODE -ne 0) { throw "pip install failed" }
@@ -76,6 +85,14 @@ if ($LASTEXITCODE -ne 0) { throw "unit tests failed" }
 if ($LASTEXITCODE -ne 0) { throw "static name check failed" }
 if (-not (Test-Path "assets\app.ico")) { & $Py tools\make_icon.py }
 
+if ($Version -ne $SourceVersion) {
+    Write-Host "== stamping release version $Version into version.py (working copy only) =="
+    & $Py tools\stamp_version.py $Version
+    if ($LASTEXITCODE -ne 0) { throw "Could not stamp version $Version" }
+}
+$stamped = (& $Py tools\stamp_version.py --show | Out-String).Trim()
+if ($stamped -ne $Version) { throw "version.py says '$stamped' but the build version is '$Version'" }
+
 Write-Host "== PyInstaller =="
 Remove-Item -Recurse -Force build, dist -ErrorAction SilentlyContinue
 & $Py -m PyInstaller packaging\ScreenTranslator.spec --noconfirm --clean
@@ -85,7 +102,7 @@ if (-not (Test-Path "$App\ScreenTranslator.exe")) { throw "ScreenTranslator.exe 
 if (@(Get-ChildItem -Recurse -Filter *.onnx $App).Count -lt 2) { throw "OCR models are missing from the build" }
 
 Write-Host "== self-test of the packaged exe =="
-Invoke-SelfTest "$App\ScreenTranslator.exe"
+Invoke-SelfTest "$App\ScreenTranslator.exe" "selftest" $Version
 
 Write-Host "== portable zip =="
 $Stage = "dist\portable\ScreenTranslator"
@@ -129,7 +146,7 @@ if ($TestInstaller -and (Test-Path $Setup)) {
     if ($code -ne 0) { throw "[install] silent install failed (exit code $code)" }
     if (-not (Test-Path "$Dir\ScreenTranslator.exe")) { Show-Log $InLog; throw "[install] ScreenTranslator.exe missing in $Dir" }
 
-    Invoke-SelfTest "$Dir\ScreenTranslator.exe" "selftest-installed"
+    Invoke-SelfTest "$Dir\ScreenTranslator.exe" "selftest-installed" $Version
 
     # The uninstaller must not wait for input: /VERYSILENT + /SUPPRESSMSGBOXES, and installer.iss skips the
     # "remove settings?" question (and keeps settings + API key) whenever the uninstall is silent.

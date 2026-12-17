@@ -492,8 +492,11 @@ class PackagingTests(unittest.TestCase):
     version = re.search(r'__version__ = "(.+)"', (ROOT / "version.py").read_text("utf-8")).group(1)
 
     def test_version(self):
-        self.assertEqual(self.version, "0.2.1")
-        self.assertIn(f'#define AppVersion "{self.version}"', self.iss)
+        # No literal version here: releases take their version from the Git tag, so bumping version.py must never
+        # break the tests. The installer's own default only matters when ISCC runs without /DAppVersion.
+        self.assertRegex(self.version, r"^[0-9]+\.[0-9]+\.[0-9]+")
+        self.assertIn("#ifndef AppVersion", self.iss)
+        self.assertRegex(self.iss, r'#define AppVersion "[0-9][0-9A-Za-z._+-]*"')
 
     def test_powershell_x86_path_bug_is_gone(self):
         code = "\n".join(l for l in self.ps1.splitlines() if not l.strip().startswith("#"))
@@ -519,7 +522,7 @@ class PackagingTests(unittest.TestCase):
         self.assertIn("fail_on_unmatched_files: true", self.wf)
         self.assertIn("contents: write", self.wf)
         self.assertNotIn("continue-on-error", self.wf)
-        self.assertIn("does not match version.py", self.wf)
+        self.assertNotIn("does not match version.py", self.wf)               # no forced tag == version.py comparison
 
     def test_workflow_attaches_all_three_assets_to_the_release(self):
         tail = self.wf[self.wf.index("softprops/action-gh-release"):]
@@ -649,6 +652,96 @@ class PackagingTests(unittest.TestCase):
             self.skipTest("PyYAML not installed")
         doc = yaml.safe_load(self.wf)
         self.assertIn("build", doc["jobs"])
+
+
+class ReleaseVersionTests(unittest.TestCase):
+    """The Git tag is the release version; version.py never has to be edited by hand."""
+    wf = (ROOT / ".github" / "workflows" / "build-windows.yml").read_text("utf-8")
+    ps1 = (ROOT / "packaging" / "build_windows.ps1").read_text("utf-8")
+    iss = (ROOT / "packaging" / "installer.iss").read_text("utf-8")
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(ROOT / "tools"))
+        import stamp_version
+        cls.sv = stamp_version
+
+    @staticmethod
+    def _code(text):
+        return "\n".join(l for l in text.splitlines() if not l.strip().startswith(("#", ";")))
+
+    def test_tags_are_normalised_to_versions(self):
+        for tag, version in (("v0.2.2", "0.2.2"), ("V2.1", "2.1"), ("v1.0.0-beta.1", "1.0.0-beta.1"), ("0.3.0", "0.3.0"), ("v0.2.2+build5", "0.2.2+build5")):
+            self.assertEqual(self.sv.normalize_version(tag), version)
+
+    def test_unusable_tags_are_rejected_before_they_reach_file_names(self):
+        for bad in ("", "v", "v1 0", "release/1", "v1$(calc)", "..\\x", "v1;2", "-1"):
+            with self.assertRaises(ValueError, msg=bad):
+                self.sv.normalize_version(bad)
+
+    def test_stamping_changes_only_the_version_line(self):
+        import importlib.util
+        import shutil
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            copy = pathlib.Path(d) / "version.py"
+            shutil.copy(ROOT / "version.py", copy)
+            before = copy.read_text("utf-8")
+            self.assertEqual(self.sv.stamp("v0.2.2", copy), "0.2.2")
+            after = copy.read_text("utf-8")
+            self.assertEqual(self.sv.current(copy), "0.2.2")
+            self.assertEqual([l for l in before.splitlines() if "__version__" not in l], [l for l in after.splitlines() if "__version__" not in l])
+            self.assertEqual(self.sv.stamp("0.2.2", copy), "0.2.2")           # idempotent
+            self.assertEqual(copy.read_text("utf-8"), after)
+            spec = importlib.util.spec_from_file_location("stamped_version", copy)
+            mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod)
+            self.assertEqual(mod.__version__, "0.2.2")                          # this is what the packaged app reports
+            self.assertEqual(mod.APP_NAME, "Screen Translator")
+            with self.assertRaises(ValueError):
+                self.sv.stamp("bad version", copy)
+
+    def test_repository_version_file_is_valid(self):
+        self.assertEqual(self.sv.normalize_version(self.sv.current()), self.sv.current())
+
+    def test_no_blocking_tag_comparison_anywhere(self):
+        for name, text in (("workflow", self.wf), ("build script", self.ps1)):
+            code = self._code(text)
+            for needle in ("ExpectedTag", "does not match version.py", "does not match"):
+                self.assertNotIn(needle, code, f"{name} still contains a tag/version comparison: {needle}")
+
+    def test_workflow_takes_the_version_from_the_tag(self):
+        self.assertIn("name: Resolve version", self.wf)
+        self.assertIn("REF_TYPE: ${{ github.ref_type }}", self.wf)
+        self.assertIn("REF_NAME: ${{ github.ref_name }}", self.wf)
+        self.assertNotIn("run: |\n          if (\"${{ github.ref_name", self.wf)         # tag names go through env, never into the script text
+        self.assertIn('$env:REF_NAME -replace \'^[vV]\', \'\'', self.wf)
+        self.assertIn("-Version $env:RELEASE_VERSION", self.wf)
+        self.assertIn("steps.ver.outputs.version", self.wf)
+        self.assertEqual(self.wf.count("-Version $env:RELEASE_VERSION"), 1)
+        m = re.search(r"-notmatch '(\^\[0-9A-Za-z\].*?\$)'", self.wf)
+        self.assertIsNotNone(m)
+        self.assertEqual(m.group(1), self.sv.VERSION_PATTERN)                   # workflow and Python validate identically
+
+    def test_build_script_stamps_the_version_after_the_tests_and_before_packaging(self):
+        code = self._code(self.ps1)
+        self.assertIn('[string]$Version = ""', code)
+        i_tests = code.index("unittest discover")
+        i_stamp = code.index("tools\\stamp_version.py $Version")
+        i_build = code.index('Write-Host "== PyInstaller =="')
+        self.assertLess(i_tests, i_stamp)                                        # the tests still see the repository's own version.py
+        self.assertLess(i_stamp, i_build)
+        self.assertIn('"/DAppVersion=$Version"', code)                           # installer version + Setup file name
+        self.assertIn("ScreenTranslator-v$Version-win-x64-Portable.zip", code)
+        self.assertIn("ScreenTranslator-v$Version-win-x64-Setup.exe", code)
+        self.assertIn("Invoke-SelfTest \"$App\\ScreenTranslator.exe\" \"selftest\" $Version", code)   # the exe must report the tag version
+        self.assertIn('Screen Translator $ExpectVersion self-test', code)
+        self.assertIn("OutputBaseFilename=ScreenTranslator-v{#AppVersion}-win-x64-Setup", self.iss)
+
+    def test_release_step_still_publishes_only_for_tags(self):
+        self.assertIn("startsWith(github.ref, 'refs/tags/v')", self.wf)
+        self.assertIn("fail_on_unmatched_files: true", self.wf)
+        self.assertIn("dist/ScreenTranslator-v*-win-x64-Setup.exe", self.wf)
 
 
 if __name__ == "__main__":

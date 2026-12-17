@@ -3,7 +3,7 @@
 Kanıt düzeyleri: **[KANITLI]** bu ortamda çalıştırılarak/ölçülerek gösterildi · **[KOD]** kaynak kod okunarak belirlendi, çalışma zamanında doğrulanmadı ·
 **[VARSAYIM]** olası neden; kanıtlanmadı, düzeltme/ölçüm eklendi. Test ortamı: Linux, Python 3.12, **PySide6 ve Windows yok**.
 
-**Sayılar:** 219 otomatik test (Linux: 218 geçti, 1 Windows'a özgü test atlandı; v0.2.0'daki 154 + 65 yeni). Windows/gerçek Qt/gerçek API/gerçek GitHub Actions ile **hiçbir şey çalıştırılmadı**.
+**Sayılar:** 227 otomatik test (Linux: 226 geçti, 1 Windows'a özgü test atlandı; v0.2.0'daki 154 + 73 yeni). Windows/gerçek Qt/gerçek API/gerçek GitHub Actions ile **hiçbir şey çalıştırılmadı**.
 
 ---
 ## 1. Eksik / tutarsız çeviri (P0)
@@ -104,3 +104,9 @@ Windows'ta: kısayol kaydı, ön plan penceresi yoklama, tam ekran tespiti, Cred
 - **Test zayıflığı [KANITLI]:** Eski test yalnızca `#`/`;` yorum satırlarını eliyordu; Pascal `//`, `{ }`, `(* *)` yorumlarını ve büyük/küçük harf farkını bilmiyordu. Yani yorumdaki `MsgBox(` da sayılıyordu. Beklenen değer (1) **değiştirilmedi**; test artık yalnızca gerçek kodu inceliyor (`_pascal_code`), hata mesajı bulunan çağrıları listeliyor ve ek olarak şunları doğruluyor: tek `CurUninstallStepChanged`, `InitializeUninstall` yok, tek çağrı `if UninstallSilent then purge := False else purge := MsgBox(` kalıbının `else` dalında, `DelTree` yalnızca `if purge` sonrasında. Sahte bozuk dosyalarla denendi: yorum sayılmıyor; çift prosedür, ek `MsgBox` ve kaldırılmış sessiz kontrol yakalanıyor.
 - **Sonuç:** Zip'teki `installer.iss` (tek çağrı, sessizde soru yok, veri korunur) depodakinin yerine geçtiğinde test geçmelidir. Depodaki dosya zip ile değiştirilmezse aynı hata sürer; bu bir test hatası değil gerçek bir yinelenen çağrıdır. **Windows'ta doğrulanmadı.**
 - **Diğer CI/paketleme incelemesi:** `Stop-Tree` içindeki `taskkill` stderr çıktısı `$ErrorActionPreference="Stop"` altında istisna üretip asıl zaman aşımı hatasını gizleyebilirdi (düzeltildi); paketleme dosyalarında ASCII dışı bayt yok (testle korunuyor); iş akışı `main` her commit'inde, elle ve `v*` etiketinde çalışır, Release yalnızca etikette. Windows CI'da gerçek Qt kurulu olduğundan 8 sahte-Qt testi + 1 Linux'a özgü test = **9 atlanan test beklenen davranıştır**.
+
+## 14. Etiket / `version.py` zorunluluğu (CI: "Tag v0.2.2 does not match version.py (0.2.1)")
+- **Neden [KANITLI, kaynakta]:** İş akışındaki "Check tag against version.py" adımı ve betikteki `-ExpectedTag` kontrolü etiketle `version.py` eşit değilse derlemeyi durduruyordu (v0.2.0 paketleme düzeltmesinde benim eklediğim güvenlik kontrolüydü).
+- **Çözüm:** İki kontrol de kaldırıldı. Etiket sürümü belirler (`Resolve version` adımı; `v` atılır, yalnızca dosya adı güvenliği doğrulanır, etiket adı betik metnine değil ortam değişkenine verilir). `build_windows.ps1 -Version` değeri: testlerden **sonra** çalışma kopyasındaki `version.py`'ye damgalanır (`tools/stamp_version.py`), `/DAppVersion` ile Setup'a ve dosya adlarına uygulanır, paketlenmiş exe'nin self-test çıktısındaki sürümün etiketle aynı olduğu doğrulanır. Etiket dışı derlemelerde sürüm `version.py`'den gelir.
+- **Diğer engelleyici kontroller:** Testlerde sabit `0.2.1` değeri ve iş akışında yalnızca sürümle ilişkili `Verify the release assets` adımı vardı (artık çözümlenen sürümü kullanır); sabit değer testten çıkarıldı, böylece sürüm artırmak testleri bozmaz. Bırakılan tek doğrulama dosya adı güvenliğidir (ör. `/`, boşluk, `$(…)` içeren etiketler reddedilir).
+- **Doğrulama:** Damgalama/normalizasyon mantığı (Python) ve iş akışı/betik yapısı Linux'ta testlerle doğrulandı. PowerShell betiği, workflow ve Release **Windows/GitHub'da çalıştırılmadı.**
